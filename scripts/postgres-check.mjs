@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { database, getAuth } from '../lib/auth.mjs';
+import { createOrganization, generateRentCharges, loadOrganization, loadPortfolio, persistRecord } from '../lib/portfolio-db.mjs';
+import { emptyPortfolio } from '../portfolio.mjs';
+
+test('accounts isolate data and serialize charge generation and payments', async () => {
+  const pool = database();
+  const userIds = [];
+
+  async function createUser() {
+    const { user } = await getAuth().api.signUpEmail({
+      body: { name: 'Test account', email: randomUUID() + '@example.com', password: randomUUID() },
+    });
+    userIds.push(user.id);
+    return user.id;
+  }
+
+  async function create(owner, collection, values) {
+    const record = { ...values, id: randomUUID() };
+    await persistRecord(owner, collection, record);
+    return record;
+  }
+
+  try {
+    const alice = await createUser();
+    const bob = await createUser();
+    const managedOwner = `neon:${randomUUID()}`;
+    userIds.push(managedOwner);
+    assert.equal(await loadOrganization(managedOwner), null);
+    await assert.rejects(createOrganization(managedOwner, '   '), /organization name/);
+    await createOrganization(managedOwner, '  Managed rentals  ');
+    assert.equal(await loadOrganization(managedOwner), 'Managed rentals');
+    assert.deepEqual(await loadPortfolio(managedOwner), emptyPortfolio());
+    const managedProperty = await create(managedOwner, 'properties', { name: 'Managed property', address: 'Test address' });
+    assert.deepEqual((await loadPortfolio(managedOwner)).properties, [managedProperty]);
+    assert.deepEqual(await loadPortfolio(alice), emptyPortfolio());
+    const property = await create(alice, 'properties', { name: 'Property', address: 'Test address' });
+    await Promise.all([createOrganization(alice, 'First rentals'), createOrganization(alice, 'Second rentals')]);
+    const company = await loadOrganization(alice);
+    assert.ok(['First rentals', 'Second rentals'].includes(company));
+    await createOrganization(alice, 'Retry name');
+    assert.equal(await loadOrganization(alice), company);
+    assert.equal(await loadOrganization(bob), null);
+    assert.deepEqual((await loadPortfolio(alice)).properties, [property]);
+    assert.deepEqual(await loadPortfolio(bob), emptyPortfolio());
+    await assert.rejects(create(bob, 'units', { name: '1', propertyId: property.id }), /Choose a property/);
+    const unit = await create(alice, 'units', { name: '1', propertyId: property.id });
+    const tenant = await create(alice, 'tenants', { name: 'Tenant', email: 'tenant@example.com', phone: '' });
+    const lease = await create(alice, 'leases', { unitId: unit.id, tenantId: tenant.id, start: '2026-01-01', end: '2027-12-31', rent: 100000, dueDay: 5 });
+    const payment = { leaseId: lease.id, amount: lease.rent, method: 'Cash', month: '2026-01', date: '2026-01-01', reference: 'Received' };
+    await assert.rejects(create(alice, 'payments', payment), /existing charge/);
+    const generated = await Promise.all([generateRentCharges(alice, payment.month), generateRentCharges(alice, payment.month)]);
+    assert.deepEqual(generated.map(result => result.count).sort(), [0, 1]);
+    assert.equal((await generateRentCharges(bob, payment.month)).count, 0);
+    assert.deepEqual((await loadPortfolio(alice)).charges, [
+      { leaseId: lease.id, month: payment.month, dueDate: '2026-01-05', amount: lease.rent },
+    ]);
+    await assert.rejects(create(bob, 'payments', payment), /existing charge/);
+    const attempts = [{ ...payment, id: randomUUID() }, { ...payment, id: randomUUID() }];
+    const results = await Promise.allSettled(attempts.map(record => persistRecord(alice, 'payments', record)));
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    assert.match(results.find(result => result.status === 'rejected').reason.message, /remaining balance/);
+    await persistRecord(alice, 'payments', attempts[results.findIndex(result => result.status === 'fulfilled')]);
+    assert.equal((await loadPortfolio(alice)).payments.length, 1);
+    assert.equal((await loadPortfolio(alice)).payments[0].reference, payment.reference);
+    assert.deepEqual(await loadPortfolio(bob), emptyPortfolio());
+  } finally {
+    try {
+      await pool.query('delete from "user" where id = any($1::text[])', [userIds]);
+    } finally {
+      await pool.end();
+    }
+  }
+});
