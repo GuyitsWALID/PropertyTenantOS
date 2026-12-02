@@ -1,0 +1,21 @@
+{
+  "name": "propertyos",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test": "node --test",
+    "test:postgres": "node --env-file-if-exists=.env --env-file-if-exists=.env.local --test scripts/postgres-check.mjs",
+    "db:migrate": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/migrate.mjs"
+  },
+  "dependencies": {
+    "@neon/auth": "0.8.2",
+    "better-auth": "1.7.14",
+    "next": "16.4.6",
+    "pg": "8.23.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}
