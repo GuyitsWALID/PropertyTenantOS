@@ -66,6 +66,11 @@ test('unit names are unique within a property and work orders require a unit', (
   const updated = saveRecord(state, 'maintenance', { ...state.maintenance[0], status: 'Resolved' });
   assert.equal(updated.maintenance[0].status, 'Resolved');
   assert.equal(state.maintenance[0].status, 'Open');
+  const other = { ...state, properties: [...state.properties, { id: 'other' }] };
+  assert.throws(() => saveRecord(other, 'units', { ...state.units[0], propertyId: 'other' }), /history/);
+  const vacant = { ...other, units: [...other.units, { id: 'vacant', propertyId: 'property', name: '2' }] };
+  const moved = saveRecord(vacant, 'units', { id: 'vacant', propertyId: 'other', name: '2' });
+  assert.equal(moved.units.find(unit => unit.id === 'vacant').propertyId, 'other');
 });
 
 test('server validates fields and ignores ownership passed by the client', () => {

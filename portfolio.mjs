@@ -48,6 +48,12 @@ export function saveRecord(state, collection, record) {
     if (!exists('properties', record.propertyId)) throw new PortfolioError('Choose a property.');
     if (state.units.some(unit => unit.id !== record.id && unit.propertyId === record.propertyId &&
       unit.name.toLowerCase() === record.name.toLowerCase())) throw new PortfolioError('This property already has a unit with that name.');
+    const original = state.units.find(unit => unit.id === record.id);
+    if (original && original.propertyId !== record.propertyId &&
+        (state.leases.some(lease => lease.unitId === record.id) ||
+         state.maintenance.some(ticket => ticket.unitId === record.id))) {
+      throw new PortfolioError('This unit has rental or maintenance history and cannot move to another property.');
+    }
   }
   if (collection === 'leases') {
     if (!exists('units', record.unitId) || !exists('tenants', record.tenantId)) throw new PortfolioError('Choose a unit and a tenant.');
