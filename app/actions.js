@@ -3,7 +3,7 @@
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { getAppSession } from '../lib/app-auth.js';
-import { createOrganization, generateRentCharges, loadOrganization, persistRecord, voidPayment, voidRentCharge } from '../lib/portfolio-db.mjs';
+import { createOrganization, endLease, generateRentCharges, loadOrganization, persistRecord, voidPayment, voidRentCharge } from '../lib/portfolio-db.mjs';
 import { PortfolioError } from '../portfolio.mjs';
 
 async function runPortfolioAction(update, failureMessage) {
@@ -52,4 +52,9 @@ export async function voidPortfolioPayment(paymentId) {
 export async function voidPortfolioCharge(leaseId, month) {
   return runPortfolioAction(async ownerId => ({ state: await voidRentCharge(ownerId, leaseId, month) }),
     'Could not void this rent charge. Please try again.');
+}
+
+export async function endPortfolioLease(leaseId, end) {
+  return runPortfolioAction(ownerId => endLease(ownerId, leaseId, end),
+    'Could not end this lease. Please try again.');
 }

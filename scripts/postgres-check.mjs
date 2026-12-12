@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { database, getAuth } from '../lib/auth.mjs';
-import { createOrganization, generateRentCharges, loadOrganization, loadPortfolio, persistRecord, voidPayment, voidRentCharge } from '../lib/portfolio-db.mjs';
+import { createOrganization, endLease, generateRentCharges, loadOrganization, loadPortfolio, persistRecord, voidPayment, voidRentCharge } from '../lib/portfolio-db.mjs';
 import { emptyPortfolio, rentRoll } from '../portfolio.mjs';
 
 test('accounts isolate data and serialize charge generation and payments', async () => {
@@ -83,8 +83,17 @@ test('accounts isolate data and serialize charge generation and payments', async
     const afterChargeVoid = await loadPortfolio(alice);
     assert.ok(afterChargeVoid.charges.find(charge => charge.month === '2026-02').voidedAt);
     assert.equal(afterChargeVoid.charges.filter(charge => !charge.voidedAt).length, 1);
-    await persistRecord(alice, 'leases', { ...lease, end: '2026-01-31' });
-    assert.equal((await loadPortfolio(alice)).leases[0].end, '2026-01-31');
+    assert.equal((await generateRentCharges(alice, '2026-03')).count, 1);
+    const marchPayment = { ...payment, id: randomUUID(), month: '2026-03', date: '2026-03-01', reference: 'March' };
+    await persistRecord(alice, 'payments', marchPayment);
+    await assert.rejects(endLease(alice, lease.id, '2026-01-31'), /future payments/);
+    await assert.rejects(endLease(alice, lease.id, '2028-01-01'), /current lease term/);
+    await voidPayment(alice, marchPayment.id);
+    const ended = await endLease(alice, lease.id, '2026-01-31');
+    assert.equal(ended.voided, 1);
+    assert.equal(ended.state.leases[0].end, '2026-01-31');
+    assert.ok(ended.state.charges.find(charge => charge.month === '2026-03').voidedAt);
+    assert.equal(ended.state.charges.filter(charge => !charge.voidedAt).length, 1);
     assert.deepEqual(await loadPortfolio(bob), emptyPortfolio());
   } finally {
     try {

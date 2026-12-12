@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { missingRentCharges, monthOffset, rentRoll, validRentMonth } from '../portfolio.mjs';
-import { generateMonthlyRent, savePortfolioRecord, voidPortfolioCharge, voidPortfolioPayment } from './actions.js';
+import { endPortfolioLease, generateMonthlyRent, savePortfolioRecord, voidPortfolioCharge, voidPortfolioPayment } from './actions.js';
 import { getAuthClient } from './auth-client.js';
 
 const sections = {
@@ -241,6 +241,22 @@ export default function Workspace({ initialState, today, userName, organizationN
     }
   }
 
+  async function endLeaseRecord(lease) {
+    const next = prompt('End this lease on which date? Use YYYY-MM-DD. Future unpaid charges will be voided.',
+      today < lease.start ? lease.start : today);
+    if (next === null) return;
+    setNotice('');
+    try {
+      const result = await endPortfolioLease(lease.id, next.trim());
+      if (result.error) throw Error(result.error);
+      setState(result.state);
+      setNotice(result.voided ? 'Lease ended. ' + result.voided +
+        (result.voided === 1 ? ' future charge voided.' : ' future charges voided.') : 'Lease ended.');
+    } catch (error) {
+      setNotice(error.message);
+    }
+  }
+
   async function voidChargeRecord(lease, charge) {
     if (!confirm('Void the ' + monthName(charge.month) + ' rent charge for ' + tenantName(lease.tenantId) + '?')) return;
     setNotice('');
@@ -310,8 +326,13 @@ export default function Workspace({ initialState, today, userName, organizationN
   } else if (section === 'leases') {
     action = <Button onClick={() => edit('leases')}>+ Add lease</Button>;
     content = <section className="panel"><Table title="Leases" columns={['Tenant', 'Unit', 'Start', 'End', 'Monthly rent', 'Due day', 'Status', 'Actions']} empty="Add a lease to get started."
-      rows={state.leases.map(lease => ({ id: lease.id, cells: [tenantName(lease.tenantId), unitName(lease.unitId), lease.start, lease.end, money(lease.rent),
-        lease.dueDay, <Status>{leaseStatus(lease, today)}</Status>, editButton('leases', lease, 'lease for ' + tenantName(lease.tenantId))] }))} /></section>;
+      rows={state.leases.map(lease => {
+        const status = leaseStatus(lease, today);
+        return { id: lease.id, cells: [tenantName(lease.tenantId), unitName(lease.unitId), lease.start, lease.end, money(lease.rent),
+          lease.dueDay, <Status>{status}</Status>, <span className="actions">{editButton('leases', lease, 'lease for ' + tenantName(lease.tenantId))}
+            {status !== 'Ended' && <button className="text-link" aria-label={'End lease for ' + tenantName(lease.tenantId)}
+              onClick={() => endLeaseRecord(lease)}>End lease</button>}</span>] };
+      })} /></section>;
   } else if (section === 'rent') {
     const roll = rentRoll(state, month, today);
     const missing = missingRentCharges(state, month).length;
