@@ -42,6 +42,7 @@ function Overview({ state, today, edit, unitName, tenantName, openRentMonth }) {
   const overdue = ledger.filter(row => row.status === 'Overdue').sort((a, b) => a.charge.dueDate.localeCompare(b.charge.dueDate));
   const collected = current.reduce((total, row) => total + row.paid, 0);
   const expected = current.reduce((total, row) => total + row.charge.amount, 0);
+  const missing = missingRentCharges(state, month).length;
   const active = state.leases.filter(lease => leaseStatus(lease, today) === 'Active').length;
   const open = state.maintenance.filter(ticket => ticket.status !== 'Resolved');
   const history = Array.from({ length: 6 }, (_, i) => {
@@ -50,7 +51,7 @@ function Overview({ state, today, edit, unitName, tenantName, openRentMonth }) {
   });
   const chartMax = Math.max(1, ...history.map(item => item.total));
   const stats = [
-    ['Rent collected', money(collected), money(expected) + ' charged this month', 'rent'],
+    ['Rent collected', money(collected), money(expected) + ' charged this month' + (missing ? ' · ' + missing + (missing === 1 ? ' charge' : ' charges') + ' not generated' : ''), 'rent'],
     ['Outstanding rent', money(expected - collected), money(overdue.reduce((total, row) => total + row.balance, 0)) + ' overdue across all months', 'rent'],
     ['Occupancy', state.units.length ? Math.round(active / state.units.length * 100) + '%' : '0%', active + ' of ' + state.units.length + ' units occupied', 'properties'],
     ['Open work orders', open.length, open.filter(ticket => ticket.priority === 'High').length + ' high priority', 'maintenance'],
