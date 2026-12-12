@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { emptyPortfolio, missingRentCharges, monthOffset, rentRoll, saveRecord } from './portfolio.mjs';
-import { parseRecord } from './lib/records.mjs';
+import { parseRecord, parseVoidReason } from './lib/records.mjs';
 
 function fixture() {
   return {
@@ -102,4 +102,6 @@ test('server validates fields and ignores ownership passed by the client', () =>
   assert.throws(() => parseRecord('__proto__', { id }), /valid record type/);
   assert.throws(() => parseRecord('leases', { id, unitId: id, tenantId: id, start: '2026-02-30', end: '2028-01-01', rent: 100 }),
     /record fields/);
+  assert.equal(parseVoidReason(' Duplicate entry '), 'Duplicate entry');
+  assert.throws(() => parseVoidReason('  '), /void reason/);
 });

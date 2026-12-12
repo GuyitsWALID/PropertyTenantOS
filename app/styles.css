@@ -88,6 +88,7 @@ h2 { font-size: 19px; letter-spacing: -.025em; }
 .in-progress, .partial, .upcoming { color: #694913; background: #f8edcf; }
 .active, .occupied, .paid, .resolved { color: #24573b; background: #e1eedc; }
 .voided { color: #5c4b47; background: #efe9e7; }
+.void-reason { display: block; max-width: 220px; margin-top: 4px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .property-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .property-grid article { border-top: 1px solid var(--line); padding: 16px 22px 20px; }
 .property-grid article + article { border-left: 1px solid var(--line); }

@@ -258,10 +258,11 @@ export default function Workspace({ initialState, today, userName, organizationN
   }
 
   async function voidChargeRecord(lease, charge) {
-    if (!confirm('Void the ' + monthName(charge.month) + ' rent charge for ' + tenantName(lease.tenantId) + '?')) return;
+    const reason = prompt('Why are you voiding the ' + monthName(charge.month) + ' rent charge for ' + tenantName(lease.tenantId) + '?');
+    if (reason === null) return;
     setNotice('');
     try {
-      const result = await voidPortfolioCharge(lease.id, charge.month);
+      const result = await voidPortfolioCharge(lease.id, charge.month, reason);
       if (result.error) throw Error(result.error);
       setState(result.state);
       setNotice('Rent charge voided.');
@@ -271,10 +272,11 @@ export default function Workspace({ initialState, today, userName, organizationN
   }
 
   async function voidPaymentRecord(payment) {
-    if (!confirm('Void this payment? It will stop counting toward the rent balance.')) return;
+    const reason = prompt('Why are you voiding this payment?');
+    if (reason === null) return;
     setNotice('');
     try {
-      const result = await voidPortfolioPayment(payment.id);
+      const result = await voidPortfolioPayment(payment.id, reason);
       if (result.error) throw Error(result.error);
       setState(result.state);
       setNotice('Payment voided.');
@@ -344,6 +346,7 @@ export default function Workspace({ initialState, today, userName, organizationN
       ['Overdue', roll.reduce((sum, row) => sum + (row.status === 'Overdue' ? row.balance : 0), 0)],
     ];
     const payments = state.payments.filter(item => item.month === month).sort((a, b) => b.date.localeCompare(a.date));
+    const voidedCharges = state.charges.filter(charge => charge.month === month && charge.voidedAt);
     action = <><Button secondary disabled={generating || !roll.some(row => row.balance > 0)} onClick={() => edit('payments')}>+ Record payment</Button>
       <Button disabled={generating || missing === 0} onClick={generateCharges}>{generating ? 'Generating…' : 'Generate charges'}</Button></>;
     content = <>
@@ -369,10 +372,20 @@ export default function Workspace({ initialState, today, userName, organizationN
         <header className="panel-heading"><div><h2>Payment history</h2><p>Payments recorded for {monthName(month)}</p></div></header>
         <Table title="Payment history" columns={['Date received', 'Tenant', 'Method', 'Reference', 'Amount', 'Status', 'Actions']} empty="No payments recorded for this rent month."
           rows={payments.map(item => ({ id: item.id, cells: [item.date, tenantName(find('leases', item.leaseId)?.tenantId), item.method,
-            item.reference || '—', money(item.amount), item.voidedAt ? <Status>Voided</Status> : '—',
+            item.reference || '—', money(item.amount),
+            item.voidedAt ? <><Status>Voided</Status>{item.voidedReason && <small className="void-reason">{item.voidedReason}</small>}</> : '—',
             item.voidedAt ? '—' : <button className="text-link" aria-label={'Void payment from ' + tenantName(find('leases', item.leaseId)?.tenantId)}
               onClick={() => voidPaymentRecord(item)}>Void</button>] }))} />
       </section>
+      {voidedCharges.length > 0 && <section className="panel">
+        <header className="panel-heading"><div><h2>Voided charges</h2><p>Retained for audit for {monthName(month)}</p></div></header>
+        <Table title="Voided rent charges" columns={['Tenant', 'Unit', 'Charged', 'Voided on', 'Reason']} empty="No voided rent charges this month."
+          rows={voidedCharges.map(charge => {
+            const lease = find('leases', charge.leaseId);
+            return { id: charge.leaseId + '/' + charge.month, cells: [tenantName(lease?.tenantId), unitName(lease?.unitId),
+              money(charge.amount), charge.voidedAt.slice(0, 10), charge.voidedReason || '—'] };
+          })} />
+      </section>}
     </>;
   } else {
     action = <Button onClick={() => edit('maintenance')}>+ New work order</Button>;

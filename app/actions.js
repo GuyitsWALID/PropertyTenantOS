@@ -44,13 +44,13 @@ export async function generateMonthlyRent(month) {
     'Could not generate rent charges. Please try again.');
 }
 
-export async function voidPortfolioPayment(paymentId) {
-  return runPortfolioAction(async ownerId => ({ state: await voidPayment(ownerId, paymentId) }),
+export async function voidPortfolioPayment(paymentId, reason) {
+  return runPortfolioAction(async ownerId => ({ state: await voidPayment(ownerId, paymentId, reason) }),
     'Could not void this payment. Please try again.');
 }
 
-export async function voidPortfolioCharge(leaseId, month) {
-  return runPortfolioAction(async ownerId => ({ state: await voidRentCharge(ownerId, leaseId, month) }),
+export async function voidPortfolioCharge(leaseId, month, reason) {
+  return runPortfolioAction(async ownerId => ({ state: await voidRentCharge(ownerId, leaseId, month, reason) }),
     'Could not void this rent charge. Please try again.');
 }
 
