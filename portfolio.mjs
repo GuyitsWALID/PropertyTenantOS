@@ -34,7 +34,7 @@ export function rentRoll(state, month, today = localDate()) {
     const key = payment.leaseId + '/' + payment.month;
     totals.set(key, (totals.get(key) ?? 0) + payment.amount);
   }
-  return state.charges.filter(charge => !month || charge.month === month).map(charge => {
+  return state.charges.filter(charge => !charge.voidedAt && (!month || charge.month === month)).map(charge => {
     const paid = totals.get(charge.leaseId + '/' + charge.month) ?? 0;
     const balance = Math.max(0, charge.amount - paid);
     const status = balance === 0 ? 'Paid' : charge.dueDate < today ? 'Overdue' : paid > 0 ? 'Partial' : 'Open';
@@ -63,16 +63,18 @@ export function saveRecord(state, collection, record) {
       lease.start <= record.end && record.start <= lease.end)) throw new PortfolioError('This unit already has a lease for those dates.');
     if (state.payments.some(payment => payment.leaseId === record.id && !payment.voidedAt)) {
       const original = state.leases.find(lease => lease.id === record.id);
-      if (['unitId', 'tenantId', 'start', 'end', 'rent'].some(key => original[key] !== record[key])) {
-        throw new PortfolioError('This lease has recorded payments. Its terms are locked.');
+      if (['unitId', 'tenantId', 'rent'].some(key => original[key] !== record[key])) {
+        throw new PortfolioError('This lease has active payments. Its unit, tenant, and rent are locked.');
       }
     }
-    const charges = state.charges.filter(charge => charge.leaseId === record.id);
+    const charges = state.charges.filter(charge => charge.leaseId === record.id && !charge.voidedAt);
     if (charges.length) {
       const original = state.leases.find(lease => lease.id === record.id);
-      if (original.unitId !== record.unitId || original.tenantId !== record.tenantId ||
-          charges.some(charge => charge.month < record.start.slice(0, 7) || charge.month > record.end.slice(0, 7))) {
-        throw new PortfolioError('This change would move or remove an existing rent charge.');
+      if (original.unitId !== record.unitId || original.tenantId !== record.tenantId) {
+        throw new PortfolioError('This lease has rent history. Its unit and tenant are locked.');
+      }
+      if (charges.some(charge => charge.month < record.start.slice(0, 7) || charge.month > record.end.slice(0, 7))) {
+        throw new PortfolioError('This change would leave active rent charges outside the lease term. Void those charges first.');
       }
     }
   }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { database, getAuth } from '../lib/auth.mjs';
-import { createOrganization, generateRentCharges, loadOrganization, loadPortfolio, persistRecord, voidPayment } from '../lib/portfolio-db.mjs';
+import { createOrganization, generateRentCharges, loadOrganization, loadPortfolio, persistRecord, voidPayment, voidRentCharge } from '../lib/portfolio-db.mjs';
 import { emptyPortfolio, rentRoll } from '../portfolio.mjs';
 
 test('accounts isolate data and serialize charge generation and payments', async () => {
@@ -55,7 +55,7 @@ test('accounts isolate data and serialize charge generation and payments', async
     assert.deepEqual(generated.map(result => result.count).sort(), [0, 1]);
     assert.equal((await generateRentCharges(bob, payment.month)).count, 0);
     assert.deepEqual((await loadPortfolio(alice)).charges, [
-      { leaseId: lease.id, month: payment.month, dueDate: '2026-01-05', amount: lease.rent },
+      { leaseId: lease.id, month: payment.month, dueDate: '2026-01-05', amount: lease.rent, voidedAt: null },
     ]);
     await assert.rejects(create(bob, 'payments', payment), /existing charge/);
     const attempts = [{ ...payment, id: randomUUID() }, { ...payment, id: randomUUID() }];
@@ -76,6 +76,15 @@ test('accounts isolate data and serialize charge generation and payments', async
     assert.equal(replaced.payments.length, 2);
     assert.equal(replaced.payments.filter(item => !item.voidedAt).length, 1);
     assert.equal(rentRoll(replaced, payment.month, '2026-01-01')[0].paid, lease.rent);
+    await assert.rejects(voidRentCharge(alice, lease.id, payment.month), /payments for this charge/);
+    assert.equal((await generateRentCharges(alice, '2026-02')).count, 1);
+    await assert.rejects(persistRecord(alice, 'leases', { ...lease, end: '2026-01-31' }), /outside the lease term/);
+    await voidRentCharge(alice, lease.id, '2026-02');
+    const afterChargeVoid = await loadPortfolio(alice);
+    assert.ok(afterChargeVoid.charges.find(charge => charge.month === '2026-02').voidedAt);
+    assert.equal(afterChargeVoid.charges.filter(charge => !charge.voidedAt).length, 1);
+    await persistRecord(alice, 'leases', { ...lease, end: '2026-01-31' });
+    assert.equal((await loadPortfolio(alice)).leases[0].end, '2026-01-31');
     assert.deepEqual(await loadPortfolio(bob), emptyPortfolio());
   } finally {
     try {

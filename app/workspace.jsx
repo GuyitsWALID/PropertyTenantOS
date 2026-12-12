@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { missingRentCharges, monthOffset, rentRoll, validRentMonth } from '../portfolio.mjs';
-import { generateMonthlyRent, savePortfolioRecord, voidPortfolioPayment } from './actions.js';
+import { generateMonthlyRent, savePortfolioRecord, voidPortfolioCharge, voidPortfolioPayment } from './actions.js';
 import { getAuthClient } from './auth-client.js';
 
 const sections = {
@@ -241,6 +241,19 @@ export default function Workspace({ initialState, today, userName, organizationN
     }
   }
 
+  async function voidChargeRecord(lease, charge) {
+    if (!confirm('Void the ' + monthName(charge.month) + ' rent charge for ' + tenantName(lease.tenantId) + '?')) return;
+    setNotice('');
+    try {
+      const result = await voidPortfolioCharge(lease.id, charge.month);
+      if (result.error) throw Error(result.error);
+      setState(result.state);
+      setNotice('Rent charge voided.');
+    } catch (error) {
+      setNotice(error.message);
+    }
+  }
+
   async function voidPaymentRecord(payment) {
     if (!confirm('Void this payment? It will stop counting toward the rent balance.')) return;
     setNotice('');
@@ -326,7 +339,10 @@ export default function Workspace({ initialState, today, userName, organizationN
           empty={roll.length ? 'No charges match this status.' : missing ? 'Generate charges to track rent for this month.' : 'No rent charges for this month.'}
           rows={visible.map(({ lease, charge, paid, balance, status }) => ({ id: lease.id, cells: [tenantName(lease.tenantId), unitName(lease.unitId), charge.dueDate,
             money(charge.amount), money(paid), money(balance), <Status>{status}</Status>,
-            balance ? <button className="text-link" aria-label={'Record payment for ' + tenantName(lease.tenantId)} onClick={() => edit('payments', { leaseId: lease.id, amount: balance })}>Record payment</button> : '—'] }))} />
+            balance || !paid ? <span className="actions">
+              {balance ? <button className="text-link" aria-label={'Record payment for ' + tenantName(lease.tenantId)} onClick={() => edit('payments', { leaseId: lease.id, amount: balance })}>Record payment</button> : null}
+              {!paid ? <button className="text-link" aria-label={'Void ' + monthName(charge.month) + ' rent charge for ' + tenantName(lease.tenantId)} onClick={() => voidChargeRecord(lease, charge)}>Void</button> : null}
+            </span> : '—'] }))} />
       </section>
       <section className="panel">
         <header className="panel-heading"><div><h2>Payment history</h2><p>Payments recorded for {monthName(month)}</p></div></header>

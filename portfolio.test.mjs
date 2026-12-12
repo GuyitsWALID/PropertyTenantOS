@@ -30,7 +30,7 @@ test('rent rolls track partial payments against one lease and rent month', () =>
   assert.equal(rentRoll(updated, month, '2026-01-13')[0].status, 'Overdue');
   assert.equal(row.balance, lease.rent - 25000);
   assert.throws(() => saveRecord(updated, 'payments', { ...payment, id: 'extra', amount: row.balance + 1 }), /remaining balance/);
-  assert.throws(() => saveRecord(updated, 'leases', { ...lease, rent: lease.rent - 100 }), /terms are locked/);
+  assert.throws(() => saveRecord(updated, 'leases', { ...lease, rent: lease.rent - 100 }), /active payments/);
   const voided = { ...updated, payments: updated.payments.map(item => ({ ...item, voidedAt: '2026-01-13T00:00:00Z' })) };
   assert.equal(rentRoll(voided, month, '2026-01-13')[0].paid, 0);
   assert.equal(rentRoll(voided, month, '2026-01-13')[0].status, 'Overdue');
@@ -60,7 +60,24 @@ test('generation respects the lease term, clamps dates, and leaves issued charge
   assert.equal(missingRentCharges({ ...updated, leases: [{ ...updated.leases[0], end: '2027-12-31' }] }, '2026-02')[0].dueDate, '2026-02-28');
   assert.equal(rentRoll(updated, '2026-01')[0].charge.amount, lease.rent);
   assert.deepEqual(missingRentCharges(updated, '2026-01'), []);
-  assert.throws(() => saveRecord(state, 'leases', { ...lease, start: '2026-02-01' }), /existing rent charge/);
+  assert.throws(() => saveRecord(state, 'leases', { ...lease, start: '2026-02-01' }), /outside the lease term/);
+});
+
+test('voided charges stop billing and allow shortening a lease', () => {
+  const state = fixture();
+  const lease = state.leases[0];
+  state.charges = [
+    { leaseId: lease.id, month: '2026-01', dueDate: '2026-01-12', amount: lease.rent },
+    { leaseId: lease.id, month: '2026-02', dueDate: '2026-02-12', amount: lease.rent, voidedAt: '2026-01-20T00:00:00Z' },
+  ];
+  assert.equal(rentRoll(state, null, '2026-01-12').length, 1);
+  assert.deepEqual(missingRentCharges(state, '2026-02'), []);
+  assert.throws(() => saveRecord({ ...state, charges: state.charges.map(charge => ({ ...charge, voidedAt: undefined })) },
+    'leases', { ...lease, end: '2026-01-31' }), /outside the lease term/);
+  assert.equal(saveRecord(state, 'leases', { ...lease, end: '2026-01-31' }).leases[0].end, '2026-01-31');
+  const paid = { ...state, payments: [{ leaseId: lease.id, month: '2026-01', amount: 1000 }] };
+  assert.equal(saveRecord(paid, 'leases', { ...lease, end: '2026-01-31' }).leases[0].end, '2026-01-31');
+  assert.throws(() => saveRecord(paid, 'leases', { ...lease, rent: lease.rent - 1 }), /active payments/);
 });
 
 test('unit names are unique within a property and work orders require a unit', () => {
