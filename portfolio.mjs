@@ -63,8 +63,8 @@ export function saveRecord(state, collection, record) {
       lease.start <= record.end && record.start <= lease.end)) throw new PortfolioError('This unit already has a lease for those dates.');
     if (state.payments.some(payment => payment.leaseId === record.id && !payment.voidedAt)) {
       const original = state.leases.find(lease => lease.id === record.id);
-      if (['unitId', 'tenantId', 'rent'].some(key => original[key] !== record[key])) {
-        throw new PortfolioError('This lease has active payments. Its unit, tenant, and rent are locked.');
+      if (['unitId', 'tenantId', 'start', 'rent'].some(key => original[key] !== record[key])) {
+        throw new PortfolioError('This lease has active payments. Its unit, tenant, start date, and rent are locked.');
       }
     }
     const charges = state.charges.filter(charge => charge.leaseId === record.id && !charge.voidedAt);

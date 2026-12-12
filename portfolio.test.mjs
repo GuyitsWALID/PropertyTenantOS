@@ -77,6 +77,7 @@ test('voided charges stop billing and allow shortening a lease', () => {
   assert.equal(saveRecord(state, 'leases', { ...lease, end: '2026-01-31' }).leases[0].end, '2026-01-31');
   const paid = { ...state, payments: [{ leaseId: lease.id, month: '2026-01', amount: 1000 }] };
   assert.equal(saveRecord(paid, 'leases', { ...lease, end: '2026-01-31' }).leases[0].end, '2026-01-31');
+  assert.throws(() => saveRecord(paid, 'leases', { ...lease, start: '2026-01-02' }), /active payments/);
   assert.throws(() => saveRecord(paid, 'leases', { ...lease, rent: lease.rent - 1 }), /active payments/);
 });
 
