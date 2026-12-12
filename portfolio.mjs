@@ -22,7 +22,7 @@ export function missingRentCharges(state, month) {
   return state.leases.filter(lease => lease.start.slice(0, 7) <= month && lease.end.slice(0, 7) >= month &&
     !existing.has(lease.id)).map(lease => {
     const due = month + '-' + String(Math.min(lease.dueDay, end.getUTCDate())).padStart(2, '0');
-    return { leaseId: lease.id, month, dueDate: due < lease.start ? lease.start : due, amount: lease.rent };
+    return { leaseId: lease.id, month, dueDate: due < lease.start ? lease.start : due > lease.end ? lease.end : due, amount: lease.rent };
   });
 }
 

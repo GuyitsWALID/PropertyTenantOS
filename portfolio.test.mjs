@@ -52,7 +52,8 @@ test('generation respects the lease term, clamps dates, and leaves issued charge
   state.charges = missingRentCharges(state, '2026-01');
   assert.equal(state.charges[0].dueDate, '2026-01-19');
   const updated = saveRecord(state, 'leases', { ...lease, dueDay: 31, rent: 120000 });
-  assert.equal(missingRentCharges(updated, '2026-02')[0].dueDate, '2026-02-28');
+  assert.equal(missingRentCharges(updated, '2026-02')[0].dueDate, '2026-02-23');
+  assert.equal(missingRentCharges({ ...updated, leases: [{ ...updated.leases[0], end: '2027-12-31' }] }, '2026-02')[0].dueDate, '2026-02-28');
   assert.equal(rentRoll(updated, '2026-01')[0].charge.amount, lease.rent);
   assert.deepEqual(missingRentCharges(updated, '2026-01'), []);
   assert.throws(() => saveRecord(state, 'leases', { ...lease, start: '2026-02-01' }), /existing rent charge/);
