@@ -87,6 +87,7 @@ h2 { font-size: 19px; letter-spacing: -.025em; }
 .high, .overdue { color: #843724; background: #fbe6e0; }
 .in-progress, .partial, .upcoming { color: #694913; background: #f8edcf; }
 .active, .occupied, .paid, .resolved { color: #24573b; background: #e1eedc; }
+.voided { color: #5c4b47; background: #efe9e7; }
 .property-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .property-grid article { border-top: 1px solid var(--line); padding: 16px 22px 20px; }
 .property-grid article + article { border-left: 1px solid var(--line); }

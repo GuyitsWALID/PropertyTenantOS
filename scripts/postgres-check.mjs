@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { database, getAuth } from '../lib/auth.mjs';
-import { createOrganization, generateRentCharges, loadOrganization, loadPortfolio, persistRecord } from '../lib/portfolio-db.mjs';
-import { emptyPortfolio } from '../portfolio.mjs';
+import { createOrganization, generateRentCharges, loadOrganization, loadPortfolio, persistRecord, voidPayment } from '../lib/portfolio-db.mjs';
+import { emptyPortfolio, rentRoll } from '../portfolio.mjs';
 
 test('accounts isolate data and serialize charge generation and payments', async () => {
   const pool = database();
@@ -65,6 +65,17 @@ test('accounts isolate data and serialize charge generation and payments', async
     await persistRecord(alice, 'payments', attempts[results.findIndex(result => result.status === 'fulfilled')]);
     assert.equal((await loadPortfolio(alice)).payments.length, 1);
     assert.equal((await loadPortfolio(alice)).payments[0].reference, payment.reference);
+    const recorded = (await loadPortfolio(alice)).payments[0];
+    await voidPayment(alice, recorded.id);
+    const afterVoid = await loadPortfolio(alice);
+    assert.equal(afterVoid.payments.length, 1);
+    assert.ok(afterVoid.payments[0].voidedAt);
+    assert.equal(rentRoll(afterVoid, payment.month, '2026-01-01')[0].paid, 0);
+    await persistRecord(alice, 'payments', { ...payment, id: randomUUID(), reference: 'Replacement' });
+    const replaced = await loadPortfolio(alice);
+    assert.equal(replaced.payments.length, 2);
+    assert.equal(replaced.payments.filter(item => !item.voidedAt).length, 1);
+    assert.equal(rentRoll(replaced, payment.month, '2026-01-01')[0].paid, lease.rent);
     assert.deepEqual(await loadPortfolio(bob), emptyPortfolio());
   } finally {
     try {

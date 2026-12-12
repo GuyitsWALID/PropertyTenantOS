@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { missingRentCharges, monthOffset, rentRoll, validRentMonth } from '../portfolio.mjs';
-import { generateMonthlyRent, savePortfolioRecord } from './actions.js';
+import { generateMonthlyRent, savePortfolioRecord, voidPortfolioPayment } from './actions.js';
 import { getAuthClient } from './auth-client.js';
 
 const sections = {
@@ -47,7 +47,7 @@ function Overview({ state, today, edit, unitName, tenantName, openRentMonth }) {
   const open = state.maintenance.filter(ticket => ticket.status !== 'Resolved');
   const history = Array.from({ length: 6 }, (_, i) => {
     const period = monthOffset(today, i - 5);
-    return { period, total: state.payments.filter(payment => payment.month === period).reduce((sum, item) => sum + item.amount, 0) };
+    return { period, total: state.payments.filter(payment => payment.month === period && !payment.voidedAt).reduce((sum, item) => sum + item.amount, 0) };
   });
   const chartMax = Math.max(1, ...history.map(item => item.total));
   const stats = [
@@ -241,6 +241,19 @@ export default function Workspace({ initialState, today, userName, organizationN
     }
   }
 
+  async function voidPaymentRecord(payment) {
+    if (!confirm('Void this payment? It will stop counting toward the rent balance.')) return;
+    setNotice('');
+    try {
+      const result = await voidPortfolioPayment(payment.id);
+      if (result.error) throw Error(result.error);
+      setState(result.state);
+      setNotice('Payment voided.');
+    } catch (error) {
+      setNotice(error.message);
+    }
+  }
+
   function openRentMonth(period, filter = 'All charges') {
     setMonth(period);
     setRentFilter(filter);
@@ -316,10 +329,12 @@ export default function Workspace({ initialState, today, userName, organizationN
             balance ? <button className="text-link" aria-label={'Record payment for ' + tenantName(lease.tenantId)} onClick={() => edit('payments', { leaseId: lease.id, amount: balance })}>Record payment</button> : '—'] }))} />
       </section>
       <section className="panel">
-        <header className="panel-heading"><div><h2>Payment history</h2><p>Payments applied to {monthName(month)}</p></div></header>
-        <Table title="Payment history" columns={['Date received', 'Tenant', 'Method', 'Reference', 'Amount']} empty="No payments recorded for this rent month."
+        <header className="panel-heading"><div><h2>Payment history</h2><p>Payments recorded for {monthName(month)}</p></div></header>
+        <Table title="Payment history" columns={['Date received', 'Tenant', 'Method', 'Reference', 'Amount', 'Status', 'Actions']} empty="No payments recorded for this rent month."
           rows={payments.map(item => ({ id: item.id, cells: [item.date, tenantName(find('leases', item.leaseId)?.tenantId), item.method,
-            item.reference || '—', money(item.amount)] }))} />
+            item.reference || '—', money(item.amount), item.voidedAt ? <Status>Voided</Status> : '—',
+            item.voidedAt ? '—' : <button className="text-link" aria-label={'Void payment from ' + tenantName(find('leases', item.leaseId)?.tenantId)}
+              onClick={() => voidPaymentRecord(item)}>Void</button>] }))} />
       </section>
     </>;
   } else {

@@ -31,6 +31,10 @@ test('rent rolls track partial payments against one lease and rent month', () =>
   assert.equal(row.balance, lease.rent - 25000);
   assert.throws(() => saveRecord(updated, 'payments', { ...payment, id: 'extra', amount: row.balance + 1 }), /remaining balance/);
   assert.throws(() => saveRecord(updated, 'leases', { ...lease, rent: lease.rent - 100 }), /terms are locked/);
+  const voided = { ...updated, payments: updated.payments.map(item => ({ ...item, voidedAt: '2026-01-13T00:00:00Z' })) };
+  assert.equal(rentRoll(voided, month, '2026-01-13')[0].paid, 0);
+  assert.equal(rentRoll(voided, month, '2026-01-13')[0].status, 'Overdue');
+  assert.doesNotThrow(() => saveRecord(voided, 'leases', { ...lease, rent: lease.rent - 100 }));
   assert.equal(state.payments.some(item => item.id === payment.id), false);
 });
 

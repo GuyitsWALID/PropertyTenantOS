@@ -30,7 +30,7 @@ export function rentRoll(state, month, today = localDate()) {
   const leases = new Map(state.leases.map(lease => [lease.id, lease]));
   const totals = new Map();
   for (const payment of state.payments) {
-    if (month && payment.month !== month) continue;
+    if (payment.voidedAt || (month && payment.month !== month)) continue;
     const key = payment.leaseId + '/' + payment.month;
     totals.set(key, (totals.get(key) ?? 0) + payment.amount);
   }
@@ -61,7 +61,7 @@ export function saveRecord(state, collection, record) {
     if (record.start > record.end) throw new PortfolioError('The end date must be on or after the start date.');
     if (state.leases.some(lease => lease.id !== record.id && lease.unitId === record.unitId &&
       lease.start <= record.end && record.start <= lease.end)) throw new PortfolioError('This unit already has a lease for those dates.');
-    if (state.payments.some(payment => payment.leaseId === record.id)) {
+    if (state.payments.some(payment => payment.leaseId === record.id && !payment.voidedAt)) {
       const original = state.leases.find(lease => lease.id === record.id);
       if (['unitId', 'tenantId', 'start', 'end', 'rent'].some(key => original[key] !== record[key])) {
         throw new PortfolioError('This lease has recorded payments. Its terms are locked.');
