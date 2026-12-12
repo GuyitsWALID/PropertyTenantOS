@@ -46,10 +46,26 @@ export function OrganizationForm({ managedAuth }) {
   </main>;
 }
 
+function PasswordIcon({ visible }) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {visible ? <>
+      <path d="m3 3 18 18" />
+      <path d="M10.584 10.587a2 2 0 0 0 2.828 2.83" />
+      <path d="M9.363 5.365A9.466 9.466 0 0 1 12 5c6.5 0 10 7 10 7a18.4 18.4 0 0 1-3.17 4.14" />
+      <path d="M6.11 6.11C3.7 7.86 2 12 2 12s3.5 7 10 7a9.5 9.5 0 0 0 4.13-.95" />
+    </> : <>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>}
+  </svg>;
+}
+
 export default function SignInForm({ managedAuth }) {
   const [register, setRegister] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   async function submit(event) {
     event.preventDefault();
@@ -82,14 +98,21 @@ export default function SignInForm({ managedAuth }) {
         <div className="fields">
           {register && <label>Name<input name="name" autoComplete="name" maxLength={100} required /></label>}
           <label>Email<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>
-          <label>Password<input key={String(register)} name="password" type="password" minLength={register ? 12 : undefined}
-            maxLength={128} autoComplete={register ? 'new-password' : 'current-password'} required />
+          <label>Password<span className="password-input">
+            <input key={String(register)} name="password" type={showPassword ? 'text' : 'password'}
+              minLength={register ? 12 : undefined} maxLength={128}
+              autoComplete={register ? 'new-password' : 'current-password'} required />
+            <button type="button" className="password-toggle" onClick={() => setShowPassword(value => !value)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}>
+              <PasswordIcon visible={showPassword} />
+            </button>
+          </span>
             {register && <small>Use at least 12 characters.</small>}</label>
         </div>
         {error && <p className="error" role="alert">{error}</p>}
         <button className="button primary" disabled={busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'}</button>
       </form>
-      <button className="text-link" disabled={busy} onClick={() => { setError(''); setRegister(!register); }}>
+      <button className="text-link" disabled={busy} onClick={() => { setError(''); setRegister(!register); setShowPassword(false); }}>
         {register ? 'Back to sign in' : 'Create an account'}
       </button>
     </section>
