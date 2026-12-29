@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/dev.mjs",
     "build": "next build",
     "start": "next start",
     "test": "node --test",
     "test:postgres": "node --env-file-if-exists=.env --env-file-if-exists=.env.local --test scripts/postgres-check.mjs",
+    "db:start": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/ensure-local-db.mjs",
     "db:migrate": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/migrate.mjs"
   },
   "dependencies": {
