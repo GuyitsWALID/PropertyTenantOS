@@ -1,213 +1,724 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { missingRentCharges, monthOffset, rentRoll, validRentMonth } from '../portfolio.mjs';
-import { endPortfolioLease, generateMonthlyRent, savePortfolioRecord, voidPortfolioCharge, voidPortfolioPayment } from './actions.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildCashReceiptsCsv,
+  buildPortfolioBackupJson,
+  buildRentRollCsv,
+} from '../lib/export.mjs';
+import {
+  attentionQueue,
+  cashReceipts,
+  cashReceiptsTotal,
+  deleteBlockReason,
+  formatMoney,
+  leaseStatus,
+  localDate,
+  MAINTENANCE_CATEGORIES,
+  MAINTENANCE_PRIORITIES,
+  MAINTENANCE_STATUSES,
+  missingRentCharges,
+  monthOffset,
+  portfolioSummary,
+  rentRoll,
+  rentRollTotals,
+  validRentMonth,
+} from '../portfolio.mjs';
+import {
+  deletePortfolioRecord,
+  endPortfolioLease,
+  generateMonthlyRent,
+  savePortfolioRecord,
+  voidPortfolioCharge,
+  voidPortfolioPayment,
+} from './actions.js';
 import { getAuthClient } from './auth-client.js';
+import {
+  AddChargeDialog,
+  DeleteDialog,
+  EndLeaseDialog,
+  formatDate,
+  formatMonth,
+  formatShortMonth,
+  RecordEditorDialog,
+  VoidChargeDialog,
+  VoidPaymentDialog,
+} from './components/dialogs.jsx';
+import {
+  AlertIcon,
+  CheckCircleIcon,
+  ChevronIcon,
+  CloseIcon,
+  DownloadIcon,
+  LedgerIcon,
+  NavIcon,
+  SearchIcon,
+} from './components/icons.jsx';
+import { LeaseLedgerDrawer } from './components/lease-ledger.jsx';
 
-const sections = {
-  overview: ['Portfolio overview', '◫'],
-  properties: ['Properties', '▥'],
-  tenants: ['Tenants', '♙'],
-  leases: ['Leases', '▤'],
-  rent: ['Rent', '$'],
-  maintenance: ['Maintenance', '◇'],
+const SECTIONS = {
+  overview: { label: 'Overview', heading: 'Portfolio overview' },
+  properties: { label: 'Properties', heading: 'Properties' },
+  tenants: { label: 'Tenants', heading: 'Tenants' },
+  leases: { label: 'Leases', heading: 'Leases' },
+  rent: { label: 'Rent', heading: 'Rent' },
+  maintenance: { label: 'Maintenance', heading: 'Maintenance' },
 };
-const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2, minimumFractionDigits: 0 });
-const money = cents => dollars.format(cents / 100);
-const monthName = month => new Date(month + '-01T12:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-const leaseStatus = (lease, today) => today < lease.start ? 'Upcoming' : today > lease.end ? 'Ended' : 'Active';
 
-function Button({ children, onClick, secondary = false, disabled = false }) {
-  return <button type="button" className={'button ' + (secondary ? 'secondary' : 'primary')} onClick={onClick} disabled={disabled}>{children}</button>;
+const RENT_STATUS_FILTERS = ['All charges', 'Open', 'Partial', 'Overdue', 'Paid', 'Credit'];
+const PAYMENT_BASES = ['obligation', 'cash'];
+const MONTHS = [
+  ['01', 'January'],
+  ['02', 'February'],
+  ['03', 'March'],
+  ['04', 'April'],
+  ['05', 'May'],
+  ['06', 'June'],
+  ['07', 'July'],
+  ['08', 'August'],
+  ['09', 'September'],
+  ['10', 'October'],
+  ['11', 'November'],
+  ['12', 'December'],
+];
+
+function parseLocationHash(rawHash) {
+  const clean = (rawHash || '').replace(/^#/, '');
+  const [secRaw, queryRaw = ''] = clean.split('?');
+  const section = Object.hasOwn(SECTIONS, secRaw) ? secRaw : 'overview';
+  const params = new URLSearchParams(queryRaw);
+  const monthParam = params.get('month');
+  const statusParam = params.get('status');
+  const basisParam = params.get('basis');
+  return {
+    section,
+    month: validRentMonth(monthParam) ? monthParam : null,
+    status: RENT_STATUS_FILTERS.includes(statusParam) ? statusParam : null,
+    basis: PAYMENT_BASES.includes(basisParam) ? basisParam : null,
+  };
 }
 
-function Status({ children }) {
-  return <span className={'status ' + String(children).toLowerCase().replaceAll(' ', '-')}>{children}</span>;
+function buildRentHash(month, status, basis) {
+  const params = new URLSearchParams();
+  params.set('month', month);
+  if (status && status !== 'All charges') params.set('status', status);
+  if (basis && basis !== 'obligation') params.set('basis', basis);
+  return `#rent?${params.toString()}`;
 }
 
-function Table({ title, columns, rows, empty }) {
-  return <div className="table-wrap">
-    {rows.length ? <table aria-label={title}>
-      <thead><tr>{columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
-      <tbody>{rows.map(({ id, cells }) => <tr key={id}>{cells.map((cell, index) => <td key={columns[index]}>{cell}</td>)}</tr>)}</tbody>
-    </table> : <p className="empty">{empty}</p>}
-  </div>;
+function downloadFile(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Overview({ state, today, edit, unitName, tenantName, openRentMonth }) {
-  const month = today.slice(0, 7);
-  const ledger = rentRoll(state, null, today);
-  const current = ledger.filter(({ charge }) => charge.month === month);
-  const overdue = ledger.filter(row => row.status === 'Overdue').sort((a, b) => a.charge.dueDate.localeCompare(b.charge.dueDate));
-  const collected = current.reduce((total, row) => total + row.paid, 0);
-  const expected = current.reduce((total, row) => total + row.charge.amount, 0);
-  const missing = missingRentCharges(state, month).length;
-  const active = state.leases.filter(lease => leaseStatus(lease, today) === 'Active').length;
-  const open = state.maintenance.filter(ticket => ticket.status !== 'Resolved');
-  const history = Array.from({ length: 6 }, (_, i) => {
-    const period = monthOffset(today, i - 5);
-    return { period, total: state.payments.filter(payment => payment.month === period && !payment.voidedAt).reduce((sum, item) => sum + item.amount, 0) };
-  });
-  const chartMax = Math.max(1, ...history.map(item => item.total));
-  const stats = [
-    ['Rent collected', money(collected), money(expected) + ' charged this month' + (missing ? ' · ' + missing + (missing === 1 ? ' charge' : ' charges') + ' not generated' : ''), 'rent'],
-    ['Outstanding rent', money(expected - collected), money(overdue.reduce((total, row) => total + row.balance, 0)) + ' overdue across all months', 'rent'],
-    ['Occupancy', state.units.length ? Math.round(active / state.units.length * 100) + '%' : '0%', active + ' of ' + state.units.length + ' units occupied', 'properties'],
-    ['Open work orders', open.length, open.filter(ticket => ticket.priority === 'High').length + ' high priority', 'maintenance'],
-  ];
-  return <>
-    <div className="metrics">{stats.map(([label, value, detail, route]) => <a className="metric" href={'#' + route} key={label}>
-      <span>{label}</span><strong>{value}</strong><small>{detail}</small>
-    </a>)}</div>
-    <div className="overview-grid">
-      <section className="panel collections">
-        <header className="panel-heading"><div><h2>Rent collections</h2><p>Payments recorded by rent month</p></div><span className="chart-period">Last 6 months</span></header>
-        <div className="chart" role="list" aria-label="Monthly rent collections">
-          {history.map(({ period, total }) => <div className="chart-column" role="listitem" key={period}>
-            <div className="chart-track"><div className={'bar ' + (period === month ? 'current' : '')} style={{ height: (total / chartMax * 100) + '%' }}>
-              <span className="bar-value">{money(total)}</span>
-            </div></div>
-            <span>{monthName(period).slice(0, 3)}</span>
-          </div>)}
-        </div>
-      </section>
-      <section className="panel work">
-        <header className="panel-heading"><div><h2>Work orders</h2><p>Open and in progress</p></div><a className="text-link" href="#maintenance">View all</a></header>
-        {open.length ? <ul className="work-list">{open.slice(0, 4).map(ticket => <li key={ticket.id}>
-          <button onClick={() => edit('maintenance', ticket)}><span><strong>{ticket.title}</strong><small>{unitName(ticket.unitId)}</small></span><Status>{ticket.priority}</Status></button>
-        </li>)}</ul> : <p className="empty">No open work orders.</p>}
-      </section>
+function Button({ children, onClick, secondary = false, disabled = false, title }) {
+  return (
+    <button
+      type="button"
+      className={'button ' + (secondary ? 'secondary' : 'primary')}
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Status({ children, tone }) {
+  const cls = tone || String(children).toLowerCase().replaceAll(' ', '-');
+  return <span className={'status ' + cls}>{children}</span>;
+}
+
+function ResponsiveTable({ title, columns, rows, empty, emptyAction }) {
+  if (!rows.length) {
+    return (
+      <div className="empty-state">
+        <p className="empty">{empty}</p>
+        {emptyAction && <div className="empty-action">{emptyAction}</div>}
+      </div>
+    );
+  }
+  return (
+    <div className="table-wrap">
+      <table className="responsive-table" aria-label={title}>
+        <thead>
+          <tr>
+            {columns.map(col => (
+              <th scope="col" key={col.label} className={col.numeric ? 'num' : col.className}>
+                {col.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.id} className={row.className}>
+              {row.cells.map((cell, index) => {
+                const col = columns[index];
+                const cellClass = [
+                  col.numeric ? 'num' : '',
+                  col.nowrap ? 'nowrap' : '',
+                  col.isActions ? 'actions-cell' : '',
+                  col.className || '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                return (
+                  <td key={col.label} data-label={col.label} className={cellClass || undefined}>
+                    {cell}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
-    <section className="panel">
-      <header className="panel-heading"><div><h2>Overdue rent</h2><p>{overdue.length} {overdue.length === 1 ? 'charge' : 'charges'} past due</p></div></header>
-      <Table title="Overdue rent" columns={['Tenant', 'Unit', 'Due date', 'Balance', 'Actions']} empty="No rent charges are overdue."
-        rows={overdue.slice(0, 5).map(({ lease, charge, balance }) => ({
-          id: charge.leaseId + '/' + charge.month,
-          cells: [tenantName(lease.tenantId), unitName(lease.unitId), charge.dueDate, money(balance),
-            <button className="text-link" onClick={() => openRentMonth(charge.month, 'Overdue')}>View {monthName(charge.month)}</button>],
-        }))} />
-    </section>
-    <section className="panel property-summary">
-      <header className="panel-heading"><div><h2>Properties</h2><p>Occupancy across the portfolio</p></div><a className="text-link" href="#properties">View properties</a></header>
-      {state.properties.length ? <div className="property-grid">{state.properties.map(property => {
-        const units = state.units.filter(unit => unit.propertyId === property.id);
-        const occupied = units.filter(unit => state.leases.some(lease => lease.unitId === unit.id && leaseStatus(lease, today) === 'Active')).length;
-        return <article key={property.id}><h3>{property.name}</h3><p>{property.address}</p>
-          <div className="occupancy"><span style={{ width: (units.length ? occupied / units.length * 100 : 0) + '%' }} /></div>
-          <small>{occupied} of {units.length} units occupied</small>
-        </article>;
-      })}</div> : <p className="empty">Add a property to track occupancy.</p>}
-    </section>
-  </>;
+  );
 }
 
-const editors = {
-  properties: ['property', 'Add property'],
-  units: ['unit', 'Add unit'],
-  tenants: ['tenant', 'Add tenant'],
-  leases: ['lease', 'Add lease'],
-  payments: ['payment', 'Record payment'],
-  maintenance: ['work order', 'New work order'],
-};
+function Overview({
+  state,
+  today,
+  unitsByPropertyId,
+  activeLeaseByUnitId,
+  generating,
+  onOpenRentMonth,
+  onRecordPayment,
+  onGenerateCharges,
+  onOpenLeaseLedger,
+  onEditMaintenance,
+  onAddProperty,
+}) {
+  const [chartBasis, setChartBasis] = useState('obligation');
+  const [attentionFilter, setAttentionFilter] = useState('all');
 
-function RecordEditor({ editor, state, today, month, unitName, tenantName, onSave, onClose }) {
-  const dialog = useRef(null);
-  const submissionId = useRef(null);
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const { collection, record } = editor;
-  useEffect(() => { dialog.current.showModal(); }, []);
-  const options = (list, label) => list.map(item => [item.id, label(item)]);
-  const choices = list => list.map(value => [value, value]);
-  const fields = {
-    properties: [['name', 'Property name'], ['address', 'Address']],
-    units: [['propertyId', 'Property', options(state.properties, item => item.name)], ['name', 'Unit name or number']],
-    tenants: [['name', 'Full name'], ['email', 'Email', 'email'], ['phone', 'Phone', 'tel', '']],
-    leases: [['unitId', 'Unit', options(state.units, item => unitName(item.id))],
-      ['tenantId', 'Tenant', options(state.tenants, item => item.name)], ['start', 'Start date', 'date', today],
-      ['end', 'End date', 'date'], ['rent', 'Monthly rent (USD)', 'number'], ['dueDay', 'Rent due day', 'day', 1]],
-    payments: [['leaseId', 'Charge', options(rentRoll(state, month, today).filter(row => row.balance > 0).map(row => row.lease),
-      lease => tenantName(lease.tenantId) + ' · ' + unitName(lease.unitId))], ['date', 'Payment date', 'date', today],
-      ['amount', 'Amount (USD)', 'number'], ['method', 'Method', choices(['Bank transfer', 'Check', 'Cash', 'Card', 'Other']), 'Bank transfer'],
-      ['reference', 'Payment reference (optional)']],
-    maintenance: [['title', 'Work order title'], ['unitId', 'Unit', options(state.units, item => unitName(item.id))],
-      ['priority', 'Priority', choices(['Low', 'Normal', 'High']), 'Normal'],
-      ['status', 'Status', choices(['Open', 'In progress', 'Resolved']), 'Open'], ['assignee', 'Assignee', 'text', '']],
-  }[collection];
+  const summary = useMemo(() => portfolioSummary(state, today), [state, today]);
+  const queue = useMemo(() => attentionQueue(state, today), [state, today]);
 
-  async function submit(event) {
-    event.preventDefault();
-    const values = Object.fromEntries(new FormData(event.currentTarget));
-    for (const [key, label, type] of fields) {
-      values[key] = values[key].trim();
-      if (!values[key] && !['phone', 'assignee', 'reference'].includes(key)) {
-        setError(label + ' is required.');
-        return;
-      }
-      if (type === 'number') values[key] = Math.round(Number(values[key]) * 100);
-      if (type === 'day') values[key] = Number(values[key]);
+  const queueCounts = useMemo(() => {
+    const counts = { all: queue.length, rent: 0, leases: 0, maintenance: 0 };
+    for (const item of queue) {
+      if (Object.hasOwn(counts, item.category)) counts[item.category] += 1;
     }
-    if (collection === 'payments') values.month = month;
-    submissionId.current ??= record?.id ?? crypto.randomUUID();
-    setError('');
-    setSaving(true);
-    try {
-      await onSave(collection, { ...record, ...values, id: submissionId.current, ...(collection === 'maintenance' && { date: record?.date ?? today }) });
-      dialog.current?.close();
-    } catch (failure) {
-      setError(failure.message);
-    } finally {
-      setSaving(false);
+    return counts;
+  }, [queue]);
+
+  const visibleQueue = useMemo(
+    () => (attentionFilter === 'all' ? queue : queue.filter(item => item.category === attentionFilter)),
+    [queue, attentionFilter],
+  );
+
+  const chartSeries = summary.monthlyHistory.map(entry => ({
+    period: entry.period,
+    total: chartBasis === 'cash' ? entry.cash : entry.obligation,
+  }));
+  const chartMax = Math.max(1, ...chartSeries.map(item => item.total));
+
+  const currentMonthDetail = [
+    `${formatMoney(summary.currentNetCharged)} net billed`,
+    `${formatMoney(summary.currentCashReceived)} cash received`,
+    summary.missingChargesCount > 0
+      ? `${summary.missingChargesCount} ${summary.missingChargesCount === 1 ? 'charge' : 'charges'} not generated`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const outstandingDetail =
+    `${formatMoney(summary.totalOverdue)} overdue across all months` +
+    (summary.currentOutstanding > 0 ? ` · ${formatMoney(summary.currentOutstanding)} due this month` : '');
+
+  const stats = [
+    {
+      label: 'Rent collected',
+      value: formatMoney(summary.currentCollected),
+      detail: currentMonthDetail,
+      route: 'rent',
+    },
+    {
+      label: 'Total outstanding',
+      value: formatMoney(summary.totalOutstanding),
+      detail: outstandingDetail,
+      route: 'rent',
+      emphasis: summary.totalOverdue > 0 ? 'warn' : undefined,
+    },
+    {
+      label: 'Occupancy',
+      value: `${summary.occupancyRate}%`,
+      detail: `${summary.occupiedUnits} of ${summary.totalUnits} units occupied`,
+      route: 'properties',
+    },
+    {
+      label: 'Open work orders',
+      value: String(summary.openWorkOrdersCount),
+      detail: `${summary.highPriorityWorkOrdersCount} high priority · ${formatMoney(summary.ytdRepairSpend)} YTD`,
+      route: 'maintenance',
+    },
+  ];
+
+  const categoryLabels = {
+    'overdue-rent': 'Overdue rent',
+    'missing-charges': 'Missing charges',
+    'expiring-lease': 'Expiring lease',
+    maintenance: 'Maintenance',
+  };
+
+  function triggerAttentionItem(item) {
+    if (item.actionType === 'record-payment') {
+      onRecordPayment({
+        chargeId: item.meta.chargeId,
+        leaseId: item.meta.leaseId,
+        month: item.meta.month,
+        amount: item.meta.balance,
+      });
+    } else if (item.actionType === 'generate-charges') {
+      onGenerateCharges(item.meta.month);
+    } else if (item.actionType === 'open-lease-ledger') {
+      onOpenLeaseLedger(item.meta.leaseId);
+    } else if (item.actionType === 'edit-maintenance') {
+      const ticket = state.maintenance.find(entry => entry.id === item.meta.ticketId);
+      if (ticket) onEditMaintenance(ticket);
     }
   }
 
-  return <dialog ref={dialog} onClose={onClose} onCancel={event => { if (saving) event.preventDefault(); }} aria-labelledby="editor-title">
-    <form onSubmit={submit}>
-      <header className="dialog-header"><div><h2 id="editor-title">{record?.id ? 'Edit ' + editors[collection][0] : editors[collection][1]}</h2>
-        {collection === 'payments' && <small>{monthName(month)}</small>}</div>
-        <button type="button" className="close" aria-label="Close form" disabled={saving} onClick={() => dialog.current.close()}>×</button></header>
-      <div className="fields">{fields.map(([key, label, type = 'text', initial = '']) => {
-        const value = record?.[key] ?? initial;
-        const required = !['phone', 'assignee', 'reference'].includes(key);
-        return <label key={key}>{label}{Array.isArray(type)
-          ? <select name={key} defaultValue={value} required={required}><option value="">Choose {label.toLowerCase()}</option>
-            {type.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select>
-          : <input name={key} type={type === 'day' ? 'number' : type} required={required} defaultValue={type === 'number' && value !== '' ? value / 100 : value}
-              {...(type === 'number' ? { min: '0.01', step: '0.01', max: '100000000' }
-                : type === 'day' ? { min: 1, max: 31, step: 1 } : { maxLength: 200 })} />}</label>;
-      })}</div>
-      {error && <p className="error" role="alert">{error}</p>}
-      <footer className="dialog-footer"><button type="button" className="button secondary" disabled={saving} onClick={() => dialog.current.close()}>Cancel</button>
-        <button className="button primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button></footer>
-    </form>
-  </dialog>;
+  return (
+    <>
+      <div className="metrics">
+        {stats.map(stat => (
+          <a className="metric" href={'#' + stat.route} key={stat.label}>
+            <span>{stat.label}</span>
+            <strong className={stat.emphasis === 'warn' ? 'text-danger' : undefined}>{stat.value}</strong>
+            <small>{stat.detail}</small>
+          </a>
+        ))}
+      </div>
+
+      <div className="overview-grid">
+        <section className="panel collections">
+          <div className="panel-heading wrap-heading">
+            <div>
+              <h2>Rent collections</h2>
+              <p>
+                {chartBasis === 'cash'
+                  ? 'Cash received during each calendar month'
+                  : 'Payments applied to each rent obligation month'}
+              </p>
+            </div>
+            <div className="segmented" role="group" aria-label="Collections basis">
+              <button
+                type="button"
+                aria-pressed={chartBasis === 'obligation'}
+                className={chartBasis === 'obligation' ? 'active' : undefined}
+                onClick={() => setChartBasis('obligation')}
+              >
+                By rent month
+              </button>
+              <button
+                type="button"
+                aria-pressed={chartBasis === 'cash'}
+                className={chartBasis === 'cash' ? 'active' : undefined}
+                onClick={() => setChartBasis('cash')}
+              >
+                By cash received date
+              </button>
+            </div>
+          </div>
+          <div className="chart" role="list" aria-label="Monthly rent collections">
+            {chartSeries.map(({ period, total }) => (
+              <div className="chart-column" role="listitem" key={period}>
+                <div className="chart-track">
+                  <div
+                    className={'bar ' + (period === summary.currentMonth ? 'current' : '')}
+                    style={{ height: `${total > 0 ? Math.max(4, (total / chartMax) * 100) : 0}%` }}
+                  >
+                    <span className="bar-value">{formatMoney(total)}</span>
+                  </div>
+                </div>
+                <span>{formatShortMonth(period).slice(0, 3)}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="panel attention-panel">
+          <div className="panel-heading wrap-heading">
+            <div>
+              <h2>Needs attention</h2>
+              <p>
+                {queue.length === 0
+                  ? 'Zero open operational items'
+                  : `${queue.length} ${queue.length === 1 ? 'item' : 'items'} prioritized across rent, leases, and repairs`}
+              </p>
+            </div>
+            <div className="segmented compact-segmented" role="tablist" aria-label="Filter attention queue">
+              {[
+                ['all', `All (${queueCounts.all})`],
+                ['rent', `Rent (${queueCounts.rent})`],
+                ['leases', `Leases (${queueCounts.leases})`],
+                ['maintenance', `Maintenance (${queueCounts.maintenance})`],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={attentionFilter === key}
+                  className={attentionFilter === key ? 'active' : undefined}
+                  onClick={() => setAttentionFilter(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {visibleQueue.length > 0 ? (
+            <ul className="attention-list">
+              {visibleQueue.slice(0, 8).map(item => (
+                <li key={item.id} className="attention-item">
+                  <div className="attention-copy">
+                    <div className="attention-top">
+                      <Status tone={item.severity === 'high' ? 'overdue' : item.severity === 'medium' ? 'partial' : 'open'}>
+                        {categoryLabels[item.kind] ?? item.category}
+                      </Status>
+                      <strong>{item.title}</strong>
+                    </div>
+                    <small>{item.detail}</small>
+                  </div>
+                  <div className="attention-actions">
+                    <button
+                      type="button"
+                      className="button secondary compact"
+                      disabled={item.actionType === 'generate-charges' && generating}
+                      onClick={() => triggerAttentionItem(item)}
+                    >
+                      {item.actionType === 'generate-charges' && generating ? 'Generating…' : item.actionLabel}
+                    </button>
+                    {item.kind === 'overdue-rent' && (
+                      <button
+                        type="button"
+                        className="text-link"
+                        onClick={() => onOpenRentMonth(item.meta.month, 'Overdue')}
+                      >
+                        View {formatShortMonth(item.meta.month)}
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="caught-up-state">
+              <span className="caught-up-icon"><CheckCircleIcon /></span>
+              <div>
+                <strong>{queue.length === 0 ? 'All caught up' : 'No items in this category'}</strong>
+                <p>
+                  {queue.length === 0
+                    ? 'No overdue rent, missing charges, expiring leases, or open work orders need attention right now.'
+                    : 'Switch to All to review remaining operational items.'}
+                </p>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      <section className="panel property-summary">
+        <div className="panel-heading">
+          <div>
+            <h2>Properties</h2>
+            <p>Occupancy across the portfolio</p>
+          </div>
+          <a className="text-link" href="#properties">View properties</a>
+        </div>
+        {state.properties.length > 0 ? (
+          <div className="property-grid">
+            {state.properties.map(property => {
+              const units = unitsByPropertyId.get(property.id) ?? [];
+              const occupied = units.filter(unit => activeLeaseByUnitId.has(unit.id)).length;
+              const pct = units.length ? Math.round((occupied / units.length) * 100) : 0;
+              return (
+                <article key={property.id}>
+                  <h3>{property.name}</h3>
+                  <p>{property.address}</p>
+                  <div className="occupancy" aria-label={`${pct}% occupied`}>
+                    <span style={{ width: `${pct}%` }} />
+                  </div>
+                  <small>{occupied} of {units.length} units occupied</small>
+                </article>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="empty-state">
+            <p className="empty">Add a property to start tracking units and occupancy.</p>
+            <div className="empty-action">
+              <Button onClick={onAddProperty}>+ Add property</Button>
+            </div>
+          </div>
+        )}
+      </section>
+    </>
+  );
 }
 
-export default function Workspace({ initialState, today, userName, organizationName, managedAuth }) {
+export default function Workspace({
+  initialState,
+  today: initialToday,
+  userName,
+  organizationName,
+  managedAuth,
+}) {
   const [state, setState] = useState(initialState);
+  const [today, setToday] = useState(initialToday);
   const [section, setSection] = useState('overview');
-  const [month, setMonth] = useState(today.slice(0, 7));
+  const [month, setMonth] = useState(initialToday.slice(0, 7));
   const [rentFilter, setRentFilter] = useState('All charges');
+  const [paymentBasis, setPaymentBasis] = useState('obligation');
   const [generating, setGenerating] = useState(false);
-  const [editor, setEditor] = useState(null);
-  const [notice, setNotice] = useState('');
+
+  // Active modal dialog & Lease Ledger drawer
+  const [dialog, setDialog] = useState(null);
+  const [ledgerLeaseId, setLedgerLeaseId] = useState(null);
+  const dialogSavingRef = useRef(false);
+  const monthPinnedRef = useRef(false);
+
+  // Structured toast notice: { id, tone: 'info' | 'error', text, staleVersion?: boolean }
+  const [notice, setNotice] = useState(null);
   const [signingOut, setSigningOut] = useState(false);
 
+  // Screen search & filter states
+  const [propertyQuery, setPropertyQuery] = useState('');
+  const [tenantQuery, setTenantQuery] = useState('');
+  const [leaseQuery, setLeaseQuery] = useState('');
+  const [leaseStatusFilter, setLeaseStatusFilter] = useState('All');
+  const [maintQuery, setMaintQuery] = useState('');
+  const [maintProperty, setMaintProperty] = useState('All');
+  const [maintStatus, setMaintStatus] = useState('All');
+  const [maintPriority, setMaintPriority] = useState('All');
+  const [maintCategory, setMaintCategory] = useState('All');
+
+  const displayName = (userName || '').trim() || 'Account';
+
+  function showNotice(text, tone = 'info') {
+    const staleVersion = tone === 'error' && /another session/i.test(text);
+    setNotice({ id: Date.now() + Math.random(), tone, text, staleVersion });
+  }
+
+  // Auto-dismiss info notices after 5 seconds; error notices remain until dismissed.
   useEffect(() => {
-    function syncSection() {
-      const next = location.hash.slice(1);
-      if (!next || Object.hasOwn(sections, next)) setSection(next || 'overview');
+    if (!notice || notice.tone !== 'info') return;
+    const timer = setTimeout(() => setNotice(current => (current?.id === notice.id ? null : current)), 5000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  // Browser-local `today` resolution with midnight & visibility refresh (AT-05 / F-06).
+  useEffect(() => {
+    let midnightTimer;
+
+    function syncClientToday() {
+      const clientToday = localDate();
+      setToday(prev => {
+        if (prev !== clientToday) {
+          if (!monthPinnedRef.current) setMonth(clientToday.slice(0, 7));
+          return clientToday;
+        }
+        return prev;
+      });
     }
-    syncSection();
-    addEventListener('hashchange', syncSection);
-    return () => removeEventListener('hashchange', syncSection);
+
+    function scheduleMidnightRefresh() {
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
+      const delay = Math.max(1000, nextMidnight.getTime() - now.getTime());
+      midnightTimer = setTimeout(() => {
+        syncClientToday();
+        scheduleMidnightRefresh();
+      }, delay);
+    }
+
+    const parsedInitial = parseLocationHash(window.location.hash);
+    if (parsedInitial.month) monthPinnedRef.current = true;
+    syncClientToday();
+    scheduleMidnightRefresh();
+
+    function onVisibility() {
+      if (document.visibilityState === 'visible') syncClientToday();
+    }
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearTimeout(midnightTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
-  const edit = (collection, record) => {
-    setNotice('');
-    setEditor({ collection, record });
-  };
+  // Bidirectional URL hash sync + navigation-safe dialog closure (F-01 / AT-01 / F-19).
+  useEffect(() => {
+    function syncFromHash(closeDialogs) {
+      const parsed = parseLocationHash(window.location.hash);
+      setSection(parsed.section);
+      if (parsed.month) {
+        monthPinnedRef.current = true;
+        setMonth(parsed.month);
+      }
+      if (parsed.status) setRentFilter(parsed.status);
+      if (parsed.basis) setPaymentBasis(parsed.basis);
+      if (closeDialogs && !dialogSavingRef.current) {
+        setDialog(null);
+        setLedgerLeaseId(null);
+      }
+    }
+
+    syncFromHash(false);
+    const onHashChange = () => syncFromHash(true);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // O(1) Map lookups replacing O(N*M) client scans (F-16).
+  const lookups = useMemo(() => {
+    const propertiesById = new Map(state.properties.map(item => [item.id, item]));
+    const unitsById = new Map(state.units.map(item => [item.id, item]));
+    const tenantsById = new Map(state.tenants.map(item => [item.id, item]));
+    const leasesById = new Map(state.leases.map(item => [item.id, item]));
+    const chargesById = new Map(state.charges.map(item => [item.id, item]));
+
+    const unitsByPropertyId = new Map();
+    for (const unit of state.units) {
+      let list = unitsByPropertyId.get(unit.propertyId);
+      if (!list) {
+        list = [];
+        unitsByPropertyId.set(unit.propertyId, list);
+      }
+      list.push(unit);
+    }
+
+    const activeLeaseByUnitId = new Map();
+    const leasesByTenantId = new Map();
+    for (const lease of state.leases) {
+      if (leaseStatus(lease, today) === 'Active') {
+        activeLeaseByUnitId.set(lease.unitId, lease);
+      }
+      let tList = leasesByTenantId.get(lease.tenantId);
+      if (!tList) {
+        tList = [];
+        leasesByTenantId.set(lease.tenantId, tList);
+      }
+      tList.push(lease);
+    }
+
+    const tenantName = id => tenantsById.get(id)?.name ?? 'Unknown tenant';
+    const unitName = id => {
+      const unit = unitsById.get(id);
+      if (!unit) return 'Unknown unit';
+      const prop = propertiesById.get(unit.propertyId);
+      return prop ? `${prop.name} / ${unit.name}` : unit.name;
+    };
+
+    return {
+      propertiesById,
+      unitsById,
+      tenantsById,
+      leasesById,
+      chargesById,
+      unitsByPropertyId,
+      activeLeaseByUnitId,
+      leasesByTenantId,
+      tenantName,
+      unitName,
+    };
+  }, [state, today]);
+
+  const {
+    propertiesById,
+    unitsById,
+    leasesById,
+    chargesById,
+    unitsByPropertyId,
+    activeLeaseByUnitId,
+    leasesByTenantId,
+    tenantName,
+    unitName,
+  } = lookups;
+
+  // Dynamic year choices for Rent cross-browser selector.
+  const rentYears = useMemo(() => {
+    const baseYear = Number(today.slice(0, 4));
+    const years = new Set([baseYear - 1, baseYear, baseYear + 1, Number(month.slice(0, 4))]);
+    for (const lease of state.leases) {
+      if (lease.start) years.add(Number(lease.start.slice(0, 4)));
+      if (lease.end) years.add(Number(lease.end.slice(0, 4)));
+    }
+    for (const charge of state.charges) {
+      if (charge.month) years.add(Number(charge.month.slice(0, 4)));
+    }
+    for (const payment of state.payments) {
+      if (payment.date) years.add(Number(payment.date.slice(0, 4)));
+    }
+    return [...years].filter(y => Number.isInteger(y) && y >= 2000 && y <= 2100).sort((a, b) => a - b);
+  }, [today, month, state.leases, state.charges, state.payments]);
+
+  function updateRentParams(nextMonth, nextFilter = rentFilter, nextBasis = paymentBasis) {
+    monthPinnedRef.current = true;
+    setMonth(nextMonth);
+    setRentFilter(nextFilter);
+    setPaymentBasis(nextBasis);
+    if (section === 'rent') {
+      window.history.replaceState(null, '', buildRentHash(nextMonth, nextFilter, nextBasis));
+    }
+  }
+
+  function openRentMonth(period, filter = 'All charges', basis = paymentBasis) {
+    monthPinnedRef.current = true;
+    setMonth(period);
+    setRentFilter(filter);
+    setPaymentBasis(basis);
+    window.location.hash = buildRentHash(period, filter, basis);
+  }
+
+  function openRecordEditor(collection, record = null, explicitMonth = null) {
+    setNotice(null);
+    const frozenMonth = explicitMonth ?? record?.month ?? (section === 'rent' ? month : today.slice(0, 7));
+    setDialog({ type: 'record', collection, record, month: frozenMonth });
+  }
+
+  function openAddCharge(initialLeaseId = '') {
+    setNotice(null);
+    setDialog({
+      type: 'add-charge',
+      month: section === 'rent' ? month : today.slice(0, 7),
+      leaseId: initialLeaseId,
+    });
+  }
+
+  function openVoidCharge(lease, charge) {
+    setNotice(null);
+    setDialog({ type: 'void-charge', lease, charge });
+  }
+
+  function openVoidPayment(payment, returnTo = null) {
+    setNotice(null);
+    setDialog({ type: 'void-payment', payment, returnTo });
+  }
+
+  function openEndLease(lease) {
+    setNotice(null);
+    setDialog({ type: 'end-lease', lease });
+  }
+
+  function openDeleteRecord(collection, record, label) {
+    setNotice(null);
+    setDialog({ type: 'delete', collection, record, label });
+  }
+
   async function signOut() {
     setSigningOut(true);
     try {
@@ -215,206 +726,1435 @@ export default function Workspace({ initialState, today, userName, organizationN
       if (error) throw Error(error.message);
       window.location.assign('/sign-in');
     } catch {
-      setNotice('Could not sign out. Please try again.');
+      showNotice('Could not sign out. Please try again.', 'error');
       setSigningOut(false);
     }
   }
-  async function save(collection, record) {
-    const result = await savePortfolioRecord(collection, record);
+
+  async function handleSave(collection, record) {
+    const result = await savePortfolioRecord(collection, record, today);
     if (result.error) throw Error(result.error);
     setState(result.state);
-    setNotice(collection === 'payments' ? 'Payment recorded.' : 'Changes saved.');
+    showNotice(
+      collection === 'payments'
+        ? 'Payment recorded.'
+        : collection === 'charges'
+          ? record.kind === 'Credit'
+            ? 'Lease credit added.'
+            : 'Lease charge added.'
+          : 'Changes saved.',
+      'info',
+    );
   }
-  async function generateCharges() {
+
+  async function handleDelete(collection, id, version) {
+    const result = await deletePortfolioRecord(collection, id, version);
+    if (result.error) throw Error(result.error);
+    setState(result.state);
+    showNotice('Record deleted.', 'info');
+  }
+
+  async function handleGenerateCharges(targetMonth = month) {
     setGenerating(true);
-    setNotice('');
+    setNotice(null);
     try {
-      const result = await generateMonthlyRent(month);
+      const result = await generateMonthlyRent(targetMonth);
       if (result.error) throw Error(result.error);
       setState(result.state);
-      setRentFilter('All charges');
-      setNotice(result.count ? 'Generated ' + result.count + (result.count === 1 ? ' charge.' : ' charges.') : 'All charges already exist for this month.');
+      if (section === 'rent') updateRentParams(targetMonth, 'All charges', paymentBasis);
+      showNotice(
+        result.count
+          ? `Generated ${result.count} ${result.count === 1 ? 'charge' : 'charges'} for ${formatMonth(targetMonth)}.`
+          : `All base rent charges already exist for ${formatMonth(targetMonth)}.`,
+        'info',
+      );
     } catch (error) {
-      setNotice(error.message);
+      showNotice(error.message || 'Could not generate rent charges.', 'error');
     } finally {
       setGenerating(false);
     }
   }
 
-  async function endLeaseRecord(lease) {
-    const next = prompt('End this lease on which date? Use YYYY-MM-DD. Future unpaid charges will be voided.',
-      today < lease.start ? lease.start : today);
-    if (next === null) return;
-    setNotice('');
-    try {
-      const result = await endPortfolioLease(lease.id, next.trim());
-      if (result.error) throw Error(result.error);
-      setState(result.state);
-      setNotice(result.voided ? 'Lease ended. ' + result.voided +
-        (result.voided === 1 ? ' future charge voided.' : ' future charges voided.') : 'Lease ended.');
-    } catch (error) {
-      setNotice(error.message);
+  async function handleVoidPayment(paymentId, reason, returnTo) {
+    const result = await voidPortfolioPayment(paymentId, reason);
+    if (result.error) throw Error(result.error);
+    setState(result.state);
+    showNotice('Payment voided.', 'info');
+    if (returnTo?.type === 'void-charge') {
+      const freshCharge = result.state.charges.find(item => item.id === returnTo.charge.id);
+      const freshLease = result.state.leases.find(item => item.id === returnTo.charge.leaseId);
+      if (freshCharge && !freshCharge.voidedAt) {
+        setTimeout(() => setDialog({ type: 'void-charge', lease: freshLease, charge: freshCharge }), 0);
+      }
+    } else if (returnTo?.type === 'end-lease') {
+      const freshLease = result.state.leases.find(item => item.id === returnTo.lease.id);
+      if (freshLease) {
+        setTimeout(() => setDialog({ type: 'end-lease', lease: freshLease }), 0);
+      }
     }
   }
 
-  async function voidChargeRecord(lease, charge) {
-    const reason = prompt('Why are you voiding the ' + monthName(charge.month) + ' rent charge for ' + tenantName(lease.tenantId) + '?');
-    if (reason === null) return;
-    setNotice('');
-    try {
-      const result = await voidPortfolioCharge(lease.id, charge.month, reason);
-      if (result.error) throw Error(result.error);
-      setState(result.state);
-      setNotice('Rent charge voided.');
-    } catch (error) {
-      setNotice(error.message);
+  async function handleVoidCharge(chargeId, reason) {
+    const result = await voidPortfolioCharge(chargeId, reason);
+    if (result.error) throw Error(result.error);
+    setState(result.state);
+    showNotice('Charge voided.', 'info');
+  }
+
+  async function handleEndLease(leaseId, endDate) {
+    const result = await endPortfolioLease(leaseId, endDate);
+    if (result.error) throw Error(result.error);
+    setState(result.state);
+    const parts = ['Lease ended.'];
+    if (result.voided) {
+      parts.push(`${result.voided} future ${result.voided === 1 ? 'charge' : 'charges'} voided.`);
     }
-  }
-
-  async function voidPaymentRecord(payment) {
-    const reason = prompt('Why are you voiding this payment?');
-    if (reason === null) return;
-    setNotice('');
-    try {
-      const result = await voidPortfolioPayment(payment.id, reason);
-      if (result.error) throw Error(result.error);
-      setState(result.state);
-      setNotice('Payment voided.');
-    } catch (error) {
-      setNotice(error.message);
+    if (result.clampedDueDate) {
+      parts.push(`${result.clampedDueDate} move-out due ${result.clampedDueDate === 1 ? 'date' : 'dates'} adjusted.`);
     }
+    showNotice(parts.join(' '), 'info');
   }
 
-  function openRentMonth(period, filter = 'All charges') {
-    setMonth(period);
-    setRentFilter(filter);
-    location.hash = 'rent';
+  function exportRentRollCsv() {
+    const csv = buildRentRollCsv(state, month, today);
+    downloadFile(`rent-roll-${month}.csv`, csv, 'text/csv;charset=utf-8');
+    showNotice(`Exported Rent Roll CSV for ${formatMonth(month)}.`, 'info');
   }
-  const find = (list, id) => state[list].find(item => item.id === id);
-  const tenantName = id => find('tenants', id)?.name ?? 'Unknown tenant';
-  const unitName = id => {
-    const unit = find('units', id);
-    return unit ? find('properties', unit.propertyId)?.name + ' / ' + unit.name : 'Unknown unit';
-  };
-  const editButton = (collection, item, label) => <button className="text-link" aria-label={'Edit ' + label} onClick={() => edit(collection, item)}>Edit</button>;
 
+  function exportCashReceiptsCsv() {
+    const csv = buildCashReceiptsCsv(state, month, { includeVoided: false });
+    downloadFile(`cash-receipts-${month}.csv`, csv, 'text/csv;charset=utf-8');
+    showNotice(`Exported Cash Receipts CSV for ${formatMonth(month)}.`, 'info');
+  }
+
+  function exportPortfolioJson() {
+    const json = buildPortfolioBackupJson(state, organizationName);
+    downloadFile(`propertyos-backup-${today}.json`, json, 'application/json;charset=utf-8');
+    showNotice('Downloaded full portfolio JSON backup.', 'info');
+  }
+
+  const editButton = (collection, item, label) => (
+    <button
+      type="button"
+      className="text-link"
+      aria-label={`Edit ${label}`}
+      onClick={() => openRecordEditor(collection, item)}
+    >
+      Edit
+    </button>
+  );
+
+  // Build section content & header actions
   let content;
   let action;
+
   if (section === 'overview') {
-    if (state.leases.length) action = <Button onClick={() => openRentMonth(today.slice(0, 7))}>Open rent ledger</Button>;
-    else if (state.units.length && state.tenants.length) action = <Button onClick={() => edit('leases')}>Add a lease</Button>;
-    else if (state.units.length) action = <Button onClick={() => edit('tenants')}>Add a tenant</Button>;
-    else if (state.properties.length) action = <Button onClick={() => edit('units')}>Add a unit</Button>;
-    content = state.properties.length ? <Overview {...{ state, today, edit, unitName, tenantName, openRentMonth }} />
-      : <section className="workspace-start" aria-labelledby="start-title">
-        <div><h2 id="start-title">Add your first property</h2><p>Start with a property and its address. You can add units, tenants, and leases from there.</p>
-          <Button onClick={() => edit('properties')}>Add property</Button></div>
-        <ol><li>Property</li><li>Units</li><li>Tenants and leases</li></ol>
-      </section>;
+    if (state.leases.length) {
+      action = <Button onClick={() => openRentMonth(today.slice(0, 7))}>Open rent ledger</Button>;
+    } else if (state.units.length && state.tenants.length) {
+      action = <Button onClick={() => openRecordEditor('leases')}>+ Add lease</Button>;
+    } else if (state.units.length) {
+      action = <Button onClick={() => openRecordEditor('tenants')}>+ Add tenant</Button>;
+    } else if (state.properties.length) {
+      action = <Button onClick={() => openRecordEditor('units')}>+ Add unit</Button>;
+    }
+
+    content = state.properties.length > 0 ? (
+      <Overview
+        state={state}
+        today={today}
+        unitsByPropertyId={unitsByPropertyId}
+        activeLeaseByUnitId={activeLeaseByUnitId}
+        generating={generating}
+        onOpenRentMonth={openRentMonth}
+        onRecordPayment={record => openRecordEditor('payments', record, record.month)}
+        onGenerateCharges={handleGenerateCharges}
+        onOpenLeaseLedger={setLedgerLeaseId}
+        onEditMaintenance={ticket => openRecordEditor('maintenance', ticket)}
+        onAddProperty={() => openRecordEditor('properties')}
+      />
+    ) : (
+      <section className="workspace-start" aria-labelledby="start-title">
+        <div>
+          <h2 id="start-title">Add your first property</h2>
+          <p>Start with a property and its address. You can add units, tenants, and leases in sequence from there.</p>
+          <Button onClick={() => openRecordEditor('properties')}>Add property</Button>
+        </div>
+        <ol>
+          <li>Property</li>
+          <li>Units</li>
+          <li>Tenants and leases</li>
+        </ol>
+      </section>
+    );
   } else if (section === 'properties') {
-    action = <><Button secondary onClick={() => edit('units')}>+ Add unit</Button><Button onClick={() => edit('properties')}>+ Add property</Button></>;
-    content = state.properties.length ? state.properties.map(property => <section className="panel" key={property.id}>
-      <header className="panel-heading"><div><h2>{property.name}</h2><p>{property.address}</p></div>{editButton('properties', property, property.name)}</header>
-      <Table title={'Units at ' + property.name} columns={['Unit', 'Occupancy', 'Tenant', 'Actions']} empty="Add a unit to this property."
-        rows={state.units.filter(unit => unit.propertyId === property.id).map(unit => {
-          const lease = state.leases.find(item => item.unitId === unit.id && leaseStatus(item, today) === 'Active');
-          return { id: unit.id, cells: [unit.name, <Status>{lease ? 'Occupied' : 'Vacant'}</Status>, lease ? tenantName(lease.tenantId) : '—', editButton('units', unit, property.name + ' unit ' + unit.name)] };
-        })} />
-    </section>) : <section className="panel"><p className="empty">Add a property to start tracking units.</p></section>;
+    const q = propertyQuery.trim().toLowerCase();
+    const filteredProperties = q
+      ? state.properties.filter(property => {
+          const units = unitsByPropertyId.get(property.id) ?? [];
+          return (
+            property.name.toLowerCase().includes(q) ||
+            property.address.toLowerCase().includes(q) ||
+            units.some(unit => unit.name.toLowerCase().includes(q))
+          );
+        })
+      : state.properties;
+
+    action = (
+      <>
+        <Button
+          secondary
+          disabled={state.properties.length === 0}
+          title={state.properties.length === 0 ? 'Add a property before adding units.' : undefined}
+          onClick={() => openRecordEditor('units')}
+        >
+          + Add unit
+        </Button>
+        <Button onClick={() => openRecordEditor('properties')}>+ Add property</Button>
+      </>
+    );
+
+    content = state.properties.length > 0 ? (
+      <>
+        <div className="filter-bar">
+          <div className="search-field">
+            <SearchIcon />
+            <input
+              type="search"
+              aria-label="Search properties or units"
+              placeholder="Search properties, addresses, or units…"
+              value={propertyQuery}
+              onChange={event => setPropertyQuery(event.target.value)}
+            />
+          </div>
+          {propertyQuery && (
+            <button type="button" className="text-link" onClick={() => setPropertyQuery('')}>
+              Clear search
+            </button>
+          )}
+        </div>
+
+        {filteredProperties.length > 0 ? (
+          filteredProperties.map(property => {
+            const units = (unitsByPropertyId.get(property.id) ?? []).filter(
+              unit =>
+                !q ||
+                property.name.toLowerCase().includes(q) ||
+                property.address.toLowerCase().includes(q) ||
+                unit.name.toLowerCase().includes(q),
+            );
+            const propCanDelete = deleteBlockReason(state, 'properties', property.id) === null;
+            return (
+              <section className="panel" key={property.id}>
+                <div className="panel-heading wrap-heading">
+                  <div>
+                    <h2>{property.name}</h2>
+                    <p>{property.address}</p>
+                  </div>
+                  <div className="actions">
+                    <button
+                      type="button"
+                      className="text-link"
+                      onClick={() => openRecordEditor('units', { propertyId: property.id })}
+                    >
+                      + Add unit
+                    </button>
+                    {editButton('properties', property, property.name)}
+                    {propCanDelete && (
+                      <button
+                        type="button"
+                        className="text-link danger"
+                        aria-label={`Delete ${property.name}`}
+                        onClick={() => openDeleteRecord('properties', property, property.name)}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <ResponsiveTable
+                  title={`Units at ${property.name}`}
+                  columns={[
+                    { label: 'Unit' },
+                    { label: 'Occupancy' },
+                    { label: 'Tenant' },
+                    { label: 'Actions', isActions: true },
+                  ]}
+                  empty="No units added to this property yet."
+                  emptyAction={
+                    <Button secondary onClick={() => openRecordEditor('units', { propertyId: property.id })}>
+                      + Add unit to {property.name}
+                    </Button>
+                  }
+                  rows={units.map(unit => {
+                    const lease = activeLeaseByUnitId.get(unit.id);
+                    const unitCanDelete = deleteBlockReason(state, 'units', unit.id) === null;
+                    return {
+                      id: unit.id,
+                      cells: [
+                        unit.name,
+                        <Status key="occ">{lease ? 'Occupied' : 'Vacant'}</Status>,
+                        lease ? tenantName(lease.tenantId) : '—',
+                        <span className="actions" key="act">
+                          {lease && (
+                            <button
+                              type="button"
+                              className="text-link"
+                              onClick={() => setLedgerLeaseId(lease.id)}
+                            >
+                              Ledger
+                            </button>
+                          )}
+                          {editButton('units', unit, `${property.name} unit ${unit.name}`)}
+                          {unitCanDelete && (
+                            <button
+                              type="button"
+                              className="text-link danger"
+                              aria-label={`Delete ${property.name} unit ${unit.name}`}
+                              onClick={() => openDeleteRecord('units', unit, `${property.name} / ${unit.name}`)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </span>,
+                      ],
+                    };
+                  })}
+                />
+              </section>
+            );
+          })
+        ) : (
+          <section className="panel">
+            <div className="empty-state">
+              <p className="empty">No properties or units match &ldquo;{propertyQuery}&rdquo;.</p>
+              <div className="empty-action">
+                <Button secondary onClick={() => setPropertyQuery('')}>Clear search</Button>
+              </div>
+            </div>
+          </section>
+        )}
+      </>
+    ) : (
+      <section className="panel">
+        <div className="empty-state">
+          <p className="empty">Add your first property to start tracking units and occupancy.</p>
+          <div className="empty-action">
+            <Button onClick={() => openRecordEditor('properties')}>+ Add property</Button>
+          </div>
+        </div>
+      </section>
+    );
   } else if (section === 'tenants') {
-    action = <Button onClick={() => edit('tenants')}>+ Add tenant</Button>;
-    content = <section className="panel"><Table title="Tenants" columns={['Tenant', 'Email', 'Phone', 'Actions']} empty="Add a tenant to get started."
-      rows={state.tenants.map(tenant => ({ id: tenant.id, cells: [tenant.name, tenant.email, tenant.phone || '—', editButton('tenants', tenant, tenant.name)] }))} /></section>;
+    const q = tenantQuery.trim().toLowerCase();
+    const filteredTenants = q
+      ? state.tenants.filter(
+          tenant =>
+            tenant.name.toLowerCase().includes(q) ||
+            tenant.email.toLowerCase().includes(q) ||
+            (tenant.phone || '').toLowerCase().includes(q),
+        )
+      : state.tenants;
+
+    action = <Button onClick={() => openRecordEditor('tenants')}>+ Add tenant</Button>;
+    content = (
+      <section className="panel">
+        {state.tenants.length > 0 && (
+          <div className="panel-toolbar">
+            <div className="search-field">
+              <SearchIcon />
+              <input
+                type="search"
+                aria-label="Search tenants"
+                placeholder="Search tenants by name, email, or phone…"
+                value={tenantQuery}
+                onChange={event => setTenantQuery(event.target.value)}
+              />
+            </div>
+          </div>
+        )}
+        <ResponsiveTable
+          title="Tenants"
+          columns={[
+            { label: 'Tenant' },
+            { label: 'Email' },
+            { label: 'Phone', nowrap: true },
+            { label: 'Lease' },
+            { label: 'Actions', isActions: true },
+          ]}
+          empty={state.tenants.length ? 'No tenants match your search.' : 'Add a tenant to link them to a lease.'}
+          emptyAction={
+            state.tenants.length ? (
+              <Button secondary onClick={() => setTenantQuery('')}>Clear search</Button>
+            ) : (
+              <Button onClick={() => openRecordEditor('tenants')}>+ Add tenant</Button>
+            )
+          }
+          rows={filteredTenants.map(tenant => {
+            const tenantLeases = leasesByTenantId.get(tenant.id) ?? [];
+            const activeLease =
+              tenantLeases.find(item => leaseStatus(item, today) === 'Active') ?? tenantLeases.at(-1) ?? null;
+            const canDelete = deleteBlockReason(state, 'tenants', tenant.id) === null;
+            return {
+              id: tenant.id,
+              cells: [
+                tenant.name,
+                tenant.email,
+                tenant.phone || '—',
+                activeLease ? (
+                  <span className="cell-stack">
+                    <span>{unitName(activeLease.unitId)}</span>
+                    <small className="cell-sub">{leaseStatus(activeLease, today)}</small>
+                  </span>
+                ) : (
+                  '—'
+                ),
+                <span className="actions" key="act">
+                  {activeLease && (
+                    <button
+                      type="button"
+                      className="text-link"
+                      aria-label={`Open lease ledger for ${tenant.name}`}
+                      onClick={() => setLedgerLeaseId(activeLease.id)}
+                    >
+                      Ledger
+                    </button>
+                  )}
+                  {editButton('tenants', tenant, tenant.name)}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className="text-link danger"
+                      aria-label={`Delete ${tenant.name}`}
+                      onClick={() => openDeleteRecord('tenants', tenant, tenant.name)}
+                    >
+                      Delete
+                    </button>
+                  )}
+                </span>,
+              ],
+            };
+          })}
+        />
+      </section>
+    );
   } else if (section === 'leases') {
-    action = <Button onClick={() => edit('leases')}>+ Add lease</Button>;
-    content = <section className="panel"><Table title="Leases" columns={['Tenant', 'Unit', 'Start', 'End', 'Monthly rent', 'Due day', 'Status', 'Actions']} empty="Add a lease to get started."
-      rows={state.leases.map(lease => {
-        const status = leaseStatus(lease, today);
-        return { id: lease.id, cells: [tenantName(lease.tenantId), unitName(lease.unitId), lease.start, lease.end, money(lease.rent),
-          lease.dueDay, <Status>{status}</Status>, <span className="actions">{editButton('leases', lease, 'lease for ' + tenantName(lease.tenantId))}
-            {status !== 'Ended' && <button className="text-link" aria-label={'End lease for ' + tenantName(lease.tenantId)}
-              onClick={() => endLeaseRecord(lease)}>End lease</button>}</span>] };
-      })} /></section>;
+    const missingUnit = state.units.length === 0;
+    const missingTenant = state.tenants.length === 0;
+    const canAddLease = !missingUnit && !missingTenant;
+
+    const q = leaseQuery.trim().toLowerCase();
+    const filteredLeases = state.leases.filter(lease => {
+      const st = leaseStatus(lease, today);
+      if (leaseStatusFilter !== 'All' && st !== leaseStatusFilter) return false;
+      if (!q) return true;
+      return (
+        tenantName(lease.tenantId).toLowerCase().includes(q) ||
+        unitName(lease.unitId).toLowerCase().includes(q)
+      );
+    });
+
+    action = (
+      <Button
+        disabled={!canAddLease}
+        title={!canAddLease ? 'Add at least one unit and one tenant first.' : undefined}
+        onClick={() => openRecordEditor('leases')}
+      >
+        + Add lease
+      </Button>
+    );
+
+    content = (
+      <>
+        {!canAddLease && (
+          <div className="prereq-banner" role="status">
+            <div>
+              <strong>Complete setup before adding a lease.</strong>
+              <p>
+                {missingUnit && missingTenant
+                  ? 'Add a property, unit, and tenant before creating your first lease.'
+                  : missingUnit
+                    ? 'Add at least one unit to a property before creating a lease.'
+                    : 'Add at least one tenant before creating a lease.'}
+              </p>
+            </div>
+            <div className="actions">
+              {state.properties.length === 0 && (
+                <Button onClick={() => openRecordEditor('properties')}>+ Add property</Button>
+              )}
+              {state.properties.length > 0 && missingUnit && (
+                <Button onClick={() => openRecordEditor('units')}>+ Add unit</Button>
+              )}
+              {missingTenant && (
+                <Button secondary={!missingUnit ? false : true} onClick={() => openRecordEditor('tenants')}>
+                  + Add tenant
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <section className="panel">
+          {state.leases.length > 0 && (
+            <div className="panel-toolbar">
+              <div className="search-field">
+                <SearchIcon />
+                <input
+                  type="search"
+                  aria-label="Search leases"
+                  placeholder="Search by tenant or unit…"
+                  value={leaseQuery}
+                  onChange={event => setLeaseQuery(event.target.value)}
+                />
+              </div>
+              <label className="inline-filter">
+                <span>Status</span>
+                <select
+                  aria-label="Filter leases by status"
+                  value={leaseStatusFilter}
+                  onChange={event => setLeaseStatusFilter(event.target.value)}
+                >
+                  {['All', 'Active', 'Upcoming', 'Ended'].map(status => (
+                    <option key={status} value={status}>{status}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+          <ResponsiveTable
+            title="Leases"
+            columns={[
+              { label: 'Tenant' },
+              { label: 'Unit' },
+              { label: 'Start', nowrap: true },
+              { label: 'End', nowrap: true },
+              { label: 'Monthly rent', numeric: true },
+              { label: 'Due day', numeric: true },
+              { label: 'Status' },
+              { label: 'Actions', isActions: true },
+            ]}
+            empty={
+              state.leases.length
+                ? 'No leases match your filters.'
+                : canAddLease
+                  ? 'Add a lease to begin generating rent charges and statements.'
+                  : 'Once you have a unit and tenant, add your first lease here.'
+            }
+            emptyAction={
+              state.leases.length ? (
+                <Button secondary onClick={() => { setLeaseQuery(''); setLeaseStatusFilter('All'); }}>
+                  Clear filters
+                </Button>
+              ) : canAddLease ? (
+                <Button onClick={() => openRecordEditor('leases')}>+ Add lease</Button>
+              ) : null
+            }
+            rows={filteredLeases.map(lease => {
+              const status = leaseStatus(lease, today);
+              const tName = tenantName(lease.tenantId);
+              return {
+                id: lease.id,
+                cells: [
+                  tName,
+                  unitName(lease.unitId),
+                  formatDate(lease.start),
+                  formatDate(lease.end),
+                  formatMoney(lease.rent),
+                  String(lease.dueDay),
+                  <Status key="st">{status}</Status>,
+                  <span className="actions" key="act">
+                    <button
+                      type="button"
+                      className="text-link"
+                      aria-label={`Open lease ledger for ${tName}`}
+                      onClick={() => setLedgerLeaseId(lease.id)}
+                    >
+                      <LedgerIcon /> Ledger
+                    </button>
+                    {editButton('leases', lease, `lease for ${tName}`)}
+                    {status !== 'Ended' && (
+                      <button
+                        type="button"
+                        className="text-link danger"
+                        aria-label={`End lease for ${tName}`}
+                        onClick={() => openEndLease(lease)}
+                      >
+                        End lease
+                      </button>
+                    )}
+                  </span>,
+                ],
+              };
+            })}
+          />
+        </section>
+      </>
+    );
   } else if (section === 'rent') {
     const roll = rentRoll(state, month, today);
     const missing = missingRentCharges(state, month).length;
-    const visible = rentFilter === 'All charges' ? roll : roll.filter(row => row.status === rentFilter);
-    const totals = [
-      ['Charged', roll.reduce((sum, row) => sum + row.charge.amount, 0)],
-      ['Collected', roll.reduce((sum, row) => sum + row.paid, 0)],
-      ['Outstanding', roll.reduce((sum, row) => sum + row.balance, 0)],
-      ['Overdue', roll.reduce((sum, row) => sum + (row.status === 'Overdue' ? row.balance : 0), 0)],
-    ];
-    const payments = state.payments.filter(item => item.month === month).sort((a, b) => b.date.localeCompare(a.date));
+    const totals = rentRollTotals(roll);
+    const visibleRoll = rentFilter === 'All charges' ? roll : roll.filter(row => row.status === rentFilter);
+    const hasOpenBalance = roll.some(row => !row.isCredit && row.balance > 0);
+
+    const cashEntries = cashReceipts(state, month, { includeVoided: true });
+    const cashActiveTotal = cashReceiptsTotal(cashEntries);
+
+    const obligationPayments = state.payments
+      .filter(item => item.month === month)
+      .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''))
+      .map(payment => ({
+        payment,
+        charge: payment.chargeId ? chargesById.get(payment.chargeId) ?? null : null,
+        lease: leasesById.get(payment.leaseId) ?? null,
+        isCrossPeriod: Boolean(payment.date) && payment.month !== payment.date.slice(0, 7),
+      }));
+    const obligationActiveTotal = obligationPayments.reduce(
+      (sum, entry) => sum + (entry.payment.voidedAt ? 0 : entry.payment.amount),
+      0,
+    );
+
+    const displayedPayments = paymentBasis === 'cash' ? cashEntries : obligationPayments;
+    const displayedPaymentTotal = paymentBasis === 'cash' ? cashActiveTotal : obligationActiveTotal;
+
     const voidedCharges = state.charges.filter(charge => charge.month === month && charge.voidedAt);
-    action = <><Button secondary disabled={generating || !roll.some(row => row.balance > 0)} onClick={() => edit('payments')}>+ Record payment</Button>
-      <Button disabled={generating || missing === 0} onClick={generateCharges}>{generating ? 'Generating…' : 'Generate charges'}</Button></>;
-    content = <>
-      <section className="panel">
-        <header className="panel-heading ledger-heading"><div><h2>Rent ledger</h2><p>{monthName(month)}{missing > 0 && (' · ' + missing + (missing === 1 ? ' charge to generate' : ' charges to generate'))}</p></div>
-          <div className="actions">
-            <label className="month-control">Rent month <input type="month" disabled={generating} value={month} onChange={event => { if (validRentMonth(event.target.value)) setMonth(event.target.value); }} /></label>
-            <label className="month-control">Status <select value={rentFilter} onChange={event => setRentFilter(event.target.value)}>
-              {['All charges', 'Open', 'Partial', 'Overdue', 'Paid'].map(status => <option key={status}>{status}</option>)}
-            </select></label>
-          </div></header>
-        <div className="ledger-totals">{totals.map(([label, value]) => <div className="metric" key={label}><span>{label}</span><strong>{money(value)}</strong></div>)}</div>
-        <Table title="Rent ledger" columns={['Tenant', 'Unit', 'Due date', 'Charged', 'Collected', 'Balance', 'Status', 'Actions']}
-          empty={roll.length ? 'No charges match this status.' : missing ? 'Generate charges to track rent for this month.' : 'No rent charges for this month.'}
-          rows={visible.map(({ lease, charge, paid, balance, status }) => ({ id: lease.id, cells: [tenantName(lease.tenantId), unitName(lease.unitId), charge.dueDate,
-            money(charge.amount), money(paid), money(balance), <Status>{status}</Status>,
-            balance || !paid ? <span className="actions">
-              {balance ? <button className="text-link" aria-label={'Record payment for ' + tenantName(lease.tenantId)} onClick={() => edit('payments', { leaseId: lease.id, amount: balance })}>Record payment</button> : null}
-              {!paid ? <button className="text-link" aria-label={'Void ' + monthName(charge.month) + ' rent charge for ' + tenantName(lease.tenantId)} onClick={() => voidChargeRecord(lease, charge)}>Void</button> : null}
-            </span> : '—'] }))} />
-      </section>
-      <section className="panel">
-        <header className="panel-heading"><div><h2>Payment history</h2><p>Payments recorded for {monthName(month)}</p></div></header>
-        <Table title="Payment history" columns={['Date received', 'Tenant', 'Method', 'Reference', 'Amount', 'Status', 'Actions']} empty="No payments recorded for this rent month."
-          rows={payments.map(item => ({ id: item.id, cells: [item.date, tenantName(find('leases', item.leaseId)?.tenantId), item.method,
-            item.reference || '—', money(item.amount),
-            item.voidedAt ? <><Status>Voided</Status>{item.voidedReason && <small className="void-reason">{item.voidedReason}</small>}</> : '—',
-            item.voidedAt ? '—' : <button className="text-link" aria-label={'Void payment from ' + tenantName(find('leases', item.leaseId)?.tenantId)}
-              onClick={() => voidPaymentRecord(item)}>Void</button>] }))} />
-      </section>
-      {voidedCharges.length > 0 && <section className="panel">
-        <header className="panel-heading"><div><h2>Voided charges</h2><p>Retained for audit for {monthName(month)}</p></div></header>
-        <Table title="Voided rent charges" columns={['Tenant', 'Unit', 'Charged', 'Voided on', 'Reason']} empty="No voided rent charges this month."
-          rows={voidedCharges.map(charge => {
-            const lease = find('leases', charge.leaseId);
-            return { id: charge.leaseId + '/' + charge.month, cells: [tenantName(lease?.tenantId), unitName(lease?.unitId),
-              money(charge.amount), charge.voidedAt.slice(0, 10), charge.voidedReason || '—'] };
-          })} />
-      </section>}
-    </>;
+    const [selectedYear, selectedMon] = month.split('-');
+    const currentMonthStr = today.slice(0, 7);
+
+    // Dynamic Primary CTA Hierarchy (F-20): Promote Record payment when missing === 0.
+    action = (
+      <>
+        <Button
+          secondary={missing > 0}
+          disabled={generating || !hasOpenBalance}
+          title={!hasOpenBalance ? 'No open charges for this month.' : undefined}
+          onClick={() => openRecordEditor('payments', null, month)}
+        >
+          + Record payment
+        </Button>
+        <Button
+          secondary
+          disabled={generating || state.leases.length === 0}
+          title={state.leases.length === 0 ? 'Add a lease before adding charges.' : undefined}
+          onClick={() => openAddCharge('')}
+        >
+          + Add charge
+        </Button>
+        <Button
+          secondary={missing === 0}
+          disabled={generating || missing === 0}
+          onClick={() => handleGenerateCharges(month)}
+        >
+          {generating ? 'Generating…' : missing > 0 ? `Generate charges (${missing})` : 'Charges generated'}
+        </Button>
+      </>
+    );
+
+    content = (
+      <>
+        <section className="panel">
+          <div className="panel-heading ledger-heading">
+            <div>
+              <h2>Rent ledger</h2>
+              <p>
+                {formatMonth(month)}
+                {missing > 0 && ` · ${missing} base rent ${missing === 1 ? 'charge' : 'charges'} ready to generate`}
+              </p>
+            </div>
+            <div className="ledger-controls">
+              <div className="period-picker" role="group" aria-label="Rent period">
+                <button
+                  type="button"
+                  className="period-nav-btn"
+                  aria-label="Previous month"
+                  disabled={generating}
+                  onClick={() => updateRentParams(monthOffset(`${month}-01`, -1))}
+                >
+                  <ChevronIcon direction="left" />
+                </button>
+                <select
+                  aria-label="Month"
+                  disabled={generating}
+                  value={selectedMon}
+                  onChange={event => updateRentParams(`${selectedYear}-${event.target.value}`)}
+                >
+                  {MONTHS.map(([val, label]) => (
+                    <option key={val} value={val}>{label}</option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Year"
+                  disabled={generating}
+                  value={selectedYear}
+                  onChange={event => updateRentParams(`${event.target.value}-${selectedMon}`)}
+                >
+                  {rentYears.map(year => (
+                    <option key={year} value={String(year)}>{year}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="period-nav-btn"
+                  aria-label="Next month"
+                  disabled={generating}
+                  onClick={() => updateRentParams(monthOffset(`${month}-01`, 1))}
+                >
+                  <ChevronIcon direction="right" />
+                </button>
+                {month !== currentMonthStr && (
+                  <button
+                    type="button"
+                    className="button secondary compact"
+                    disabled={generating}
+                    onClick={() => updateRentParams(currentMonthStr)}
+                  >
+                    Today
+                  </button>
+                )}
+              </div>
+
+              <label className="inline-filter">
+                <span>Status</span>
+                <select
+                  aria-label="Filter rent ledger by status"
+                  value={rentFilter}
+                  onChange={event => updateRentParams(month, event.target.value, paymentBasis)}
+                >
+                  {RENT_STATUS_FILTERS.map(status => (
+                    <option key={status} value={status}>{status}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div className="ledger-totals">
+            <div className="metric">
+              <span>Net billed</span>
+              <strong>{formatMoney(totals.netCharged)}</strong>
+              {totals.credits > 0 && (
+                <small>{formatMoney(totals.charged)} billed − {formatMoney(totals.credits)} credits</small>
+              )}
+            </div>
+            <div className="metric">
+              <span>Collected</span>
+              <strong>{formatMoney(totals.collected)}</strong>
+              <small>Applied to {formatShortMonth(month)}</small>
+            </div>
+            <div className="metric">
+              <span>Outstanding</span>
+              <strong className={totals.overdue > 0 ? 'text-danger' : undefined}>{formatMoney(totals.outstanding)}</strong>
+              <small>{totals.overdue > 0 ? `${formatMoney(totals.overdue)} overdue` : 'Zero overdue'}</small>
+            </div>
+            <div className="metric">
+              <span>Cash received</span>
+              <strong>{formatMoney(cashActiveTotal)}</strong>
+              <small>Dated in {formatShortMonth(month)}</small>
+            </div>
+          </div>
+
+          <div className="export-bar">
+            <span className="export-label">Exports</span>
+            <div className="actions">
+              <button type="button" className="button secondary compact" onClick={exportRentRollCsv}>
+                <DownloadIcon /> Rent Roll CSV
+              </button>
+              <button type="button" className="button secondary compact" onClick={exportCashReceiptsCsv}>
+                <DownloadIcon /> Cash Receipts CSV
+              </button>
+              <button type="button" className="button secondary compact" onClick={exportPortfolioJson}>
+                <DownloadIcon /> Portfolio JSON Backup
+              </button>
+            </div>
+          </div>
+
+          <ResponsiveTable
+            title="Rent ledger"
+            columns={[
+              { label: 'Tenant' },
+              { label: 'Unit' },
+              { label: 'Type' },
+              { label: 'Due date', nowrap: true },
+              { label: 'Charged', numeric: true },
+              { label: 'Collected', numeric: true },
+              { label: 'Balance', numeric: true },
+              { label: 'Status' },
+              { label: 'Actions', isActions: true },
+            ]}
+            empty={
+              roll.length
+                ? 'No charges match this status filter.'
+                : missing
+                  ? `Generate ${missing} base rent ${missing === 1 ? 'charge' : 'charges'} to track ${formatMonth(month)}.`
+                  : `No charges recorded for ${formatMonth(month)}.`
+            }
+            emptyAction={
+              roll.length ? (
+                <Button secondary onClick={() => updateRentParams(month, 'All charges', paymentBasis)}>
+                  Show all charges
+                </Button>
+              ) : missing > 0 ? (
+                <Button onClick={() => handleGenerateCharges(month)}>
+                  Generate charges ({missing})
+                </Button>
+              ) : state.leases.length > 0 ? (
+                <Button secondary onClick={() => openAddCharge('')}>+ Add charge</Button>
+              ) : null
+            }
+            rows={visibleRoll.map(({ lease, charge, paid, balance, isCredit, creditAmount, status }) => {
+              const tName = tenantName(lease?.tenantId);
+              const kind = charge.kind ?? 'Rent';
+              return {
+                id: charge.id,
+                cells: [
+                  tName,
+                  unitName(lease?.unitId),
+                  <span className="cell-stack" key="kind">
+                    <span>{kind}</span>
+                    {charge.description && <small className="cell-sub">{charge.description}</small>}
+                  </span>,
+                  formatDate(charge.dueDate),
+                  isCredit ? `−${formatMoney(creditAmount)}` : formatMoney(charge.amount),
+                  isCredit ? '—' : formatMoney(paid),
+                  isCredit ? '—' : formatMoney(balance),
+                  <Status key="st">{status}</Status>,
+                  <span className="actions" key="act">
+                    {!isCredit && balance > 0 && (
+                      <button
+                        type="button"
+                        className="text-link"
+                        aria-label={`Record payment for ${tName} ${kind}`}
+                        onClick={() =>
+                          openRecordEditor(
+                            'payments',
+                            { chargeId: charge.id, leaseId: charge.leaseId, month: charge.month, amount: balance },
+                            charge.month,
+                          )
+                        }
+                      >
+                        Record payment
+                      </button>
+                    )}
+                    {lease && (
+                      <button
+                        type="button"
+                        className="text-link"
+                        aria-label={`Open lease ledger for ${tName}`}
+                        onClick={() => setLedgerLeaseId(lease.id)}
+                      >
+                        Ledger
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="text-link danger"
+                      aria-label={`Void ${formatMonth(charge.month)} ${kind.toLowerCase()} charge for ${tName}`}
+                      onClick={() => openVoidCharge(lease, charge)}
+                    >
+                      Void
+                    </button>
+                  </span>,
+                ],
+              };
+            })}
+          />
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading wrap-heading">
+            <div>
+              <h2>Payment history</h2>
+              <p>
+                {paymentBasis === 'cash'
+                  ? `Cash received during ${formatMonth(month)} · ${formatMoney(displayedPaymentTotal)} active`
+                  : `Payments applied to ${formatMonth(month)} rent · ${formatMoney(displayedPaymentTotal)} active`}
+              </p>
+            </div>
+            <div className="segmented" role="group" aria-label="Payment history basis">
+              <button
+                type="button"
+                aria-pressed={paymentBasis === 'obligation'}
+                className={paymentBasis === 'obligation' ? 'active' : undefined}
+                onClick={() => updateRentParams(month, rentFilter, 'obligation')}
+              >
+                For selected rent month
+              </button>
+              <button
+                type="button"
+                aria-pressed={paymentBasis === 'cash'}
+                className={paymentBasis === 'cash' ? 'active' : undefined}
+                onClick={() => updateRentParams(month, rentFilter, 'cash')}
+              >
+                Cash received in selected month
+              </button>
+            </div>
+          </div>
+
+          <ResponsiveTable
+            title="Payment history"
+            columns={[
+              { label: 'Date received', nowrap: true },
+              { label: 'Tenant' },
+              { label: 'Unit' },
+              { label: 'Charge' },
+              { label: 'Method' },
+              { label: 'Reference' },
+              { label: 'Amount', numeric: true },
+              { label: 'Status' },
+              { label: 'Actions', isActions: true },
+            ]}
+            empty={
+              paymentBasis === 'cash'
+                ? `No cash receipts dated in ${formatMonth(month)}.`
+                : `No payments applied to ${formatMonth(month)}.`
+            }
+            rows={displayedPayments.map(({ payment, charge, lease, isCrossPeriod }) => {
+              const tName = tenantName(lease?.tenantId);
+              return {
+                id: payment.id,
+                className: payment.voidedAt ? 'row-voided' : undefined,
+                cells: [
+                  formatDate(payment.date),
+                  tName,
+                  unitName(lease?.unitId),
+                  <span className="cell-stack" key="ch">
+                    <span>{charge?.kind ?? 'Rent'}</span>
+                    {isCrossPeriod && (
+                      <span className="status cross-period">
+                        {paymentBasis === 'cash'
+                          ? `Applied to ${formatShortMonth(payment.month)}`
+                          : `Received ${formatShortMonth(payment.date.slice(0, 7))}`}
+                      </span>
+                    )}
+                  </span>,
+                  payment.method,
+                  payment.reference || '—',
+                  formatMoney(payment.amount),
+                  payment.voidedAt ? (
+                    <span className="cell-stack" key="st">
+                      <Status>Voided</Status>
+                      {payment.voidedReason && <small className="void-reason">{payment.voidedReason}</small>}
+                    </span>
+                  ) : (
+                    <Status key="st" tone="active">Recorded</Status>
+                  ),
+                  <span className="actions" key="act">
+                    {lease && (
+                      <button
+                        type="button"
+                        className="text-link"
+                        onClick={() => setLedgerLeaseId(lease.id)}
+                      >
+                        Ledger
+                      </button>
+                    )}
+                    {!payment.voidedAt && (
+                      <button
+                        type="button"
+                        className="text-link danger"
+                        aria-label={`Void payment from ${tName}`}
+                        onClick={() => openVoidPayment(payment)}
+                      >
+                        Void
+                      </button>
+                    )}
+                  </span>,
+                ],
+              };
+            })}
+          />
+        </section>
+
+        {voidedCharges.length > 0 && (
+          <section className="panel">
+            <div className="panel-heading">
+              <div>
+                <h2>Voided charges</h2>
+                <p>Immutable audit history for {formatMonth(month)}</p>
+              </div>
+            </div>
+            <ResponsiveTable
+              title="Voided rent charges"
+              columns={[
+                { label: 'Tenant' },
+                { label: 'Unit' },
+                { label: 'Type' },
+                { label: 'Amount', numeric: true },
+                { label: 'Voided on', nowrap: true },
+                { label: 'Reason' },
+              ]}
+              empty="No voided charges this month."
+              rows={voidedCharges.map(charge => {
+                const lease = leasesById.get(charge.leaseId);
+                return {
+                  id: charge.id,
+                  className: 'row-voided',
+                  cells: [
+                    tenantName(lease?.tenantId),
+                    unitName(lease?.unitId),
+                    charge.kind ?? 'Rent',
+                    formatMoney(charge.amount),
+                    formatDate(charge.voidedAt),
+                    charge.voidedReason || '—',
+                  ],
+                };
+              })}
+            />
+          </section>
+        )}
+      </>
+    );
   } else {
-    action = <Button onClick={() => edit('maintenance')}>+ New work order</Button>;
-    content = <section className="panel"><Table title="Work orders" columns={['Work order', 'Unit', 'Priority', 'Status', 'Assignee', 'Actions']} empty="Create a work order to track maintenance."
-      rows={state.maintenance.map(ticket => ({ id: ticket.id, cells: [ticket.title, unitName(ticket.unitId), <Status>{ticket.priority}</Status>,
-        <Status>{ticket.status}</Status>, ticket.assignee || 'Unassigned', editButton('maintenance', ticket, ticket.title)] }))} /></section>;
+    // Maintenance screen (Task 7.3, AC-4)
+    const canAddWorkOrder = state.units.length > 0;
+    const q = maintQuery.trim().toLowerCase();
+
+    const filteredTickets = state.maintenance.filter(ticket => {
+      if (maintStatus !== 'All' && ticket.status !== maintStatus) return false;
+      if (maintPriority !== 'All' && ticket.priority !== maintPriority) return false;
+      if (maintCategory !== 'All' && (ticket.category ?? 'General') !== maintCategory) return false;
+      if (maintProperty !== 'All') {
+        const unit = unitsById.get(ticket.unitId);
+        if (!unit || unit.propertyId !== maintProperty) return false;
+      }
+      if (!q) return true;
+      return (
+        ticket.title.toLowerCase().includes(q) ||
+        (ticket.description || '').toLowerCase().includes(q) ||
+        unitName(ticket.unitId).toLowerCase().includes(q) ||
+        (ticket.assignee || '').toLowerCase().includes(q) ||
+        (ticket.vendorContact || '').toLowerCase().includes(q)
+      );
+    });
+
+    const hasActiveFilters =
+      Boolean(q) ||
+      maintProperty !== 'All' ||
+      maintStatus !== 'All' ||
+      maintPriority !== 'All' ||
+      maintCategory !== 'All';
+
+    const openCount = filteredTickets.filter(t => t.status === 'Open').length;
+    const inProgressCount = filteredTickets.filter(t => t.status === 'In progress').length;
+    const highCount = filteredTickets.filter(t => t.status !== 'Resolved' && t.priority === 'High').length;
+    const filteredSpend = filteredTickets.reduce((sum, t) => sum + (t.cost ?? 0), 0);
+
+    action = (
+      <Button
+        disabled={!canAddWorkOrder}
+        title={!canAddWorkOrder ? 'Add a property and unit before creating work orders.' : undefined}
+        onClick={() => openRecordEditor('maintenance')}
+      >
+        + New work order
+      </Button>
+    );
+
+    content = (
+      <>
+        {!canAddWorkOrder && (
+          <div className="prereq-banner" role="status">
+            <div>
+              <strong>Add a unit before tracking maintenance.</strong>
+              <p>Work orders attach to a specific unit so repair spend stays linked to your property history.</p>
+            </div>
+            <div className="actions">
+              {state.properties.length === 0 ? (
+                <Button onClick={() => openRecordEditor('properties')}>+ Add property</Button>
+              ) : (
+                <Button onClick={() => openRecordEditor('units')}>+ Add unit</Button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <section className="panel">
+          <div className="ledger-totals maint-totals">
+            <div className="metric">
+              <span>Open</span>
+              <strong>{openCount}</strong>
+            </div>
+            <div className="metric">
+              <span>In progress</span>
+              <strong>{inProgressCount}</strong>
+            </div>
+            <div className="metric">
+              <span>High priority</span>
+              <strong className={highCount > 0 ? 'text-danger' : undefined}>{highCount}</strong>
+            </div>
+            <div className="metric">
+              <span>Repair spend</span>
+              <strong>{formatMoney(filteredSpend)}</strong>
+              <small>{hasActiveFilters ? 'Matching filters' : 'All work orders'}</small>
+            </div>
+          </div>
+
+          <div className="panel-toolbar maint-filters">
+            <div className="search-field">
+              <SearchIcon />
+              <input
+                type="search"
+                aria-label="Search work orders"
+                placeholder="Search title, description, unit, assignee, vendor…"
+                value={maintQuery}
+                onChange={event => setMaintQuery(event.target.value)}
+              />
+            </div>
+            <select
+              aria-label="Filter by property"
+              value={maintProperty}
+              onChange={event => setMaintProperty(event.target.value)}
+            >
+              <option value="All">All properties</option>
+              {state.properties.map(prop => (
+                <option key={prop.id} value={prop.id}>{prop.name}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by status"
+              value={maintStatus}
+              onChange={event => setMaintStatus(event.target.value)}
+            >
+              <option value="All">All statuses</option>
+              {MAINTENANCE_STATUSES.map(status => (
+                <option key={status} value={status}>{status}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by priority"
+              value={maintPriority}
+              onChange={event => setMaintPriority(event.target.value)}
+            >
+              <option value="All">All priorities</option>
+              {MAINTENANCE_PRIORITIES.map(priority => (
+                <option key={priority} value={priority}>{priority}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by category"
+              value={maintCategory}
+              onChange={event => setMaintCategory(event.target.value)}
+            >
+              <option value="All">All categories</option>
+              {MAINTENANCE_CATEGORIES.map(category => (
+                <option key={category} value={category}>{category}</option>
+              ))}
+            </select>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => {
+                  setMaintQuery('');
+                  setMaintProperty('All');
+                  setMaintStatus('All');
+                  setMaintPriority('All');
+                  setMaintCategory('All');
+                }}
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+
+          <ResponsiveTable
+            title="Work orders"
+            columns={[
+              { label: 'Work order' },
+              { label: 'Unit' },
+              { label: 'Priority' },
+              { label: 'Status' },
+              { label: 'Cost', numeric: true },
+              { label: 'Assignee / Vendor' },
+              { label: 'Dates', nowrap: true },
+              { label: 'Actions', isActions: true },
+            ]}
+            empty={
+              state.maintenance.length
+                ? 'No work orders match the selected filters.'
+                : 'Create a work order to track repairs, vendors, and costs.'
+            }
+            emptyAction={
+              hasActiveFilters ? (
+                <Button
+                  secondary
+                  onClick={() => {
+                    setMaintQuery('');
+                    setMaintProperty('All');
+                    setMaintStatus('All');
+                    setMaintPriority('All');
+                    setMaintCategory('All');
+                  }}
+                >
+                  Clear filters
+                </Button>
+              ) : canAddWorkOrder ? (
+                <Button onClick={() => openRecordEditor('maintenance')}>+ New work order</Button>
+              ) : null
+            }
+            rows={filteredTickets.map(ticket => ({
+              id: ticket.id,
+              cells: [
+                <span className="cell-stack" key="wo">
+                  <span className="entry-title">
+                    <strong>{ticket.title}</strong>
+                    <span className="category-tag">{ticket.category ?? 'General'}</span>
+                  </span>
+                  {ticket.description && <small className="cell-sub">{ticket.description}</small>}
+                  {ticket.resolutionNotes && (
+                    <small className="cell-sub">Resolution: {ticket.resolutionNotes}</small>
+                  )}
+                </span>,
+                unitName(ticket.unitId),
+                <Status key="pr">{ticket.priority}</Status>,
+                <Status key="st">{ticket.status}</Status>,
+                ticket.cost != null ? formatMoney(ticket.cost) : '—',
+                <span className="cell-stack" key="asg">
+                  <span>{ticket.assignee || 'Unassigned'}</span>
+                  {ticket.vendorContact && <small className="cell-sub">{ticket.vendorContact}</small>}
+                </span>,
+                <span className="cell-stack" key="dt">
+                  <span>{formatDate(ticket.date)}</span>
+                  {ticket.resolvedAt && <small className="cell-sub">Resolved {formatDate(ticket.resolvedAt)}</small>}
+                </span>,
+                <span className="actions" key="act">
+                  {editButton('maintenance', ticket, ticket.title)}
+                  <button
+                    type="button"
+                    className="text-link danger"
+                    aria-label={`Delete ${ticket.title}`}
+                    onClick={() => openDeleteRecord('maintenance', ticket, ticket.title)}
+                  >
+                    Delete
+                  </button>
+                </span>,
+              ],
+            }))}
+          />
+        </section>
+      </>
+    );
   }
-  return <>
-    <a className="skip" href="#main">Skip to content</a>
-    <div className="shell">
-      <aside className="sidebar">
-        <a className="brand" href="#overview"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>PropertyOS</a>
-        <div className="organization-name" title={organizationName}>{organizationName}</div>
-        <nav aria-label="Workspace">{Object.entries(sections).map(([key, [label, icon]]) => <a key={key} href={'#' + key}
-          aria-current={key === section ? 'page' : undefined}><span className="nav-icon" aria-hidden="true">{icon}</span>{key === 'overview' ? 'Overview' : label}</a>)}</nav>
-        <div className="sidebar-footer"><span className="avatar" aria-hidden="true">{userName.slice(0, 1).toUpperCase()}</span><div>
-          <strong>{userName}</strong>
-          <button className="workspace-switch" disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
-        </div></div>
-      </aside>
-      <main id="main" tabIndex={-1}>
-        <div className="page-header"><div><h1>{sections[section][0]}</h1>
-          {section === 'overview' && state.properties.length > 0 && today && <p>{monthName(today.slice(0, 7))} portfolio activity</p>}</div>
-          <div className="actions">{action}</div></div>
-        {content}
-      </main>
-    </div>
-    {editor && <RecordEditor {...{ editor, state, today, unitName, tenantName }} month={section === 'overview' ? today.slice(0, 7) : month}
-      onSave={save} onClose={() => setEditor(null)} />}
-    <div className={notice ? 'notice' : undefined} role="status">{notice}</div>
-  </>;
+
+  return (
+    <>
+      <a className="skip" href="#main">Skip to content</a>
+      <div className="shell">
+        <aside className="sidebar">
+          <div className="sidebar-top">
+            <a className="brand" href="#overview">
+              <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
+              <span>PropertyOS</span>
+            </a>
+            <div className="sidebar-footer mobile-account">
+              <span className="avatar" aria-hidden="true">{displayName.slice(0, 1).toUpperCase()}</span>
+              <div className="account-meta">
+                <strong title={displayName}>{displayName}</strong>
+                <button
+                  type="button"
+                  className="workspace-switch"
+                  disabled={signingOut}
+                  onClick={signOut}
+                >
+                  {signingOut ? 'Signing out…' : 'Sign out'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="organization-name" title={organizationName}>{organizationName}</div>
+
+          <nav aria-label="Workspace">
+            {Object.entries(SECTIONS).map(([key, item]) => (
+              <a
+                key={key}
+                href={key === 'rent' ? buildRentHash(month, rentFilter, paymentBasis) : '#' + key}
+                aria-current={key === section ? 'page' : undefined}
+              >
+                <span className="nav-icon" aria-hidden="true"><NavIcon name={key} /></span>
+                <span>{item.label}</span>
+              </a>
+            ))}
+          </nav>
+
+          <div className="sidebar-footer desktop-account">
+            <span className="avatar" aria-hidden="true">{displayName.slice(0, 1).toUpperCase()}</span>
+            <div className="account-meta">
+              <strong title={displayName}>{displayName}</strong>
+              <button
+                type="button"
+                className="workspace-switch"
+                disabled={signingOut}
+                onClick={signOut}
+              >
+                {signingOut ? 'Signing out…' : 'Sign out'}
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        <main id="main" tabIndex={-1}>
+          <div className="page-header-bar">
+            <div className="page-header">
+              <div>
+                <h1>{SECTIONS[section].heading}</h1>
+                {section === 'overview' && state.properties.length > 0 && today && (
+                  <p>{formatMonth(today.slice(0, 7))} portfolio activity</p>
+                )}
+              </div>
+              {action && <div className="actions">{action}</div>}
+            </div>
+          </div>
+          <div className="workspace-content">{content}</div>
+        </main>
+      </div>
+
+      {ledgerLeaseId && (
+        <LeaseLedgerDrawer
+          leaseId={ledgerLeaseId}
+          state={state}
+          today={today}
+          organizationName={organizationName}
+          unitName={unitName}
+          tenantName={tenantName}
+          onClose={() => setLedgerLeaseId(null)}
+          onAddCharge={id => openAddCharge(id)}
+          onRecordPayment={row =>
+            openRecordEditor(
+              'payments',
+              { chargeId: row.charge.id, leaseId: row.charge.leaseId, month: row.charge.month, amount: row.balance },
+              row.charge.month,
+            )
+          }
+          onVoidCharge={openVoidCharge}
+          onVoidPayment={payment => openVoidPayment(payment)}
+        />
+      )}
+
+      {dialog?.type === 'record' && (
+        <RecordEditorDialog
+          key={`${dialog.collection}:${dialog.record?.id ?? 'new'}:${dialog.month ?? ''}:${dialog.record?.chargeId ?? ''}`}
+          editor={dialog}
+          state={state}
+          today={today}
+          unitName={unitName}
+          tenantName={tenantName}
+          onSave={handleSave}
+          onDeleteRequest={(col, rec) =>
+            openDeleteRecord(
+              col,
+              rec,
+              col === 'units'
+                ? unitName(rec.id)
+                : rec.name || rec.title || 'this record',
+            )
+          }
+          onSavingChange={value => { dialogSavingRef.current = value; }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.type === 'add-charge' && (
+        <AddChargeDialog
+          key={`add-charge:${dialog.leaseId}:${dialog.month}`}
+          state={state}
+          initialMonth={dialog.month}
+          initialLeaseId={dialog.leaseId}
+          today={today}
+          unitName={unitName}
+          tenantName={tenantName}
+          onSave={handleSave}
+          onSavingChange={value => { dialogSavingRef.current = value; }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.type === 'void-payment' && (
+        <VoidPaymentDialog
+          key={`void-payment:${dialog.payment.id}`}
+          payment={dialog.payment}
+          lease={leasesById.get(dialog.payment.leaseId)}
+          unitName={unitName}
+          tenantName={tenantName}
+          onVoidPayment={(paymentId, reason) => handleVoidPayment(paymentId, reason, dialog.returnTo)}
+          onSavingChange={value => { dialogSavingRef.current = value; }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.type === 'void-charge' && (
+        <VoidChargeDialog
+          key={`void-charge:${dialog.charge.id}`}
+          charge={dialog.charge}
+          lease={dialog.lease}
+          state={state}
+          unitName={unitName}
+          tenantName={tenantName}
+          onVoidCharge={handleVoidCharge}
+          onVoidBlockingPayment={(payment, charge) =>
+            openVoidPayment(payment, { type: 'void-charge', charge })
+          }
+          onSavingChange={value => { dialogSavingRef.current = value; }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.type === 'end-lease' && (
+        <EndLeaseDialog
+          key={`end-lease:${dialog.lease.id}`}
+          lease={dialog.lease}
+          state={state}
+          today={today}
+          unitName={unitName}
+          tenantName={tenantName}
+          onEndLease={handleEndLease}
+          onVoidBlockingPayment={payment =>
+            openVoidPayment(payment, { type: 'end-lease', lease: dialog.lease })
+          }
+          onSavingChange={value => { dialogSavingRef.current = value; }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.type === 'delete' && (
+        <DeleteDialog
+          key={`delete:${dialog.collection}:${dialog.record.id}`}
+          collection={dialog.collection}
+          record={dialog.record}
+          label={dialog.label}
+          onDelete={handleDelete}
+          onSavingChange={value => { dialogSavingRef.current = value; }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {notice && (
+        <div
+          key={notice.id}
+          className={'notice ' + notice.tone}
+          role={notice.tone === 'error' ? 'alert' : 'status'}
+          aria-live={notice.tone === 'error' ? 'assertive' : 'polite'}
+        >
+          {notice.tone === 'error' && <span className="notice-icon"><AlertIcon /></span>}
+          <span className="notice-text">{notice.text}</span>
+          {notice.staleVersion && (
+            <button
+              type="button"
+              className="notice-action"
+              onClick={() => window.location.reload()}
+            >
+              Reload
+            </button>
+          )}
+          <button
+            type="button"
+            className="notice-close"
+            aria-label="Dismiss notification"
+            onClick={() => setNotice(null)}
+          >
+            <CloseIcon />
+          </button>
+        </div>
+      )}
+    </>
+  );
 }

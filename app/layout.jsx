@@ -1,4 +1,11 @@
+import { Geist } from 'next/font/google';
 import './styles.css';
+
+const geist = Geist({
+  subsets: ['latin'],
+  display: 'swap',
+  variable: '--font-sans',
+});
 
 export const metadata = {
   title: 'PropertyOS',
@@ -6,5 +13,9 @@ export const metadata = {
 };
 
 export default function Layout({ children }) {
-  return <html lang="en"><body>{children}</body></html>;
+  return (
+    <html lang="en" className={geist.variable}>
+      <body>{children}</body>
+    </html>
+  );
 }
