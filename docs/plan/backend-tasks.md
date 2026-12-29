@@ -43,16 +43,16 @@ Keep `app/actions.js` and `portfolio.mjs` compatible so `npm run build` passes c
 
 ## Backend Task Checklist (OpenSpec Tasks 1.1 – 4.3)
 
-- [ ] **1.1** Create `db/007-suite-upgrade.sql` (surrogate charge `id`, `kind`, `description`, partial unique active-rent index, payment `chargeId` backfill + FK, `version` columns, extended maintenance columns, composite indexes).
-- [ ] **1.2** Fix `scripts/migrate.mjs` for `PROPERTYOS_AUTH_PROVIDER=neon` + transactional separation (`AT-02`).
-- [ ] **1.3** Add `scripts/vercel-build.mjs` + update `vercel.json` production-only migration gate (`AT-02`).
-- [ ] **1.4** Harden `next.config.mjs`, `lib/auth.mjs`, `lib/app-auth.js`, `app/api/auth/[...path]/route.js` (`AT-10`).
-- [ ] **2.1** Upgrade `portfolio.mjs` core ledger rules (`missingRentCharges`, typed `rentRoll` + `rentRollTotals`, future-date guard, voided-history lease lock, maintenance `resolvedAt`, `formatMoney`, UTC `monthOffset`).
-- [ ] **2.2** Add `cashReceipts`, `portfolioSummary`, `leaseLedger`, and `attentionQueue` to `portfolio.mjs`.
-- [ ] **2.3** Create `lib/export.mjs` (RFC 4180 formula-safe CSV + portfolio JSON backup).
-- [ ] **2.4** Upgrade `lib/records.mjs` with field-specific errors, `charges`, expanded `maintenance`, `payments.chargeId`, `version`.
-- [ ] **3.1** Upgrade `lib/portfolio-db.mjs` (`loadPortfolio`, DAL org guard in `withPortfolioOwner`, optimistic `version` check, `charges`, `chargeId` payments, recoverable `generateRentCharges`, `voidRentCharge`, `endLease` due-date clamp, `deleteRecord`).
-- [ ] **3.2** Update `app/actions.js` (`savePortfolioRecord`, `deletePortfolioRecord`, `generateMonthlyRent`, `voidPortfolioPayment`, `voidPortfolioCharge`, `endPortfolioLease`).
-- [ ] **4.1** Expand `portfolio.test.mjs` and verify `npm test` passes 100%.
-- [ ] **4.2** Expand `scripts/postgres-check.mjs` (including Neon migration test + index verification) and verify `npm run test:postgres` passes against a disposable local Postgres 18 DB.
-- [ ] **4.3** Add `.github/workflows/ci.yml` and verify `npm run build` succeeds cleanly.
+- [x] **1.1** Create `db/007-suite-upgrade.sql` (surrogate charge `id`, `kind`, `description`, partial unique active-rent index, payment `chargeId` backfill + FK, `version` columns, extended maintenance columns, composite indexes).
+- [x] **1.2** Fix `scripts/migrate.mjs` for `PROPERTYOS_AUTH_PROVIDER=neon` + transactional separation (`AT-02`).
+- [x] **1.3** Add `scripts/vercel-build.mjs` + update `vercel.json` production-only migration gate (`AT-02`).
+- [x] **1.4** Harden `next.config.mjs`, `lib/auth.mjs`, `lib/app-auth.js`, `app/api/auth/[...path]/route.js` (`AT-10`).
+- [x] **2.1** Upgrade `portfolio.mjs` core ledger rules (`missingRentCharges`, typed `rentRoll` + `rentRollTotals`, future-date guard, voided-history lease lock, maintenance `resolvedAt`, `formatMoney`, UTC `monthOffset`).
+- [x] **2.2** Add `cashReceipts`, `portfolioSummary`, `leaseLedger`, and `attentionQueue` to `portfolio.mjs`.
+- [x] **2.3** Create `lib/export.mjs` (RFC 4180 formula-safe CSV + portfolio JSON backup).
+- [x] **2.4** Upgrade `lib/records.mjs` with field-specific errors, `charges`, expanded `maintenance`, `payments.chargeId`, `version`.
+- [x] **3.1** Upgrade `lib/portfolio-db.mjs` (`loadPortfolio`, DAL org guard in `withPortfolioOwner`, optimistic `version` check, `charges`, `chargeId` payments, recoverable `generateRentCharges`, `voidRentCharge`, `endLease` due-date clamp, `deleteRecord`).
+- [x] **3.2** Update `app/actions.js` (`savePortfolioRecord`, `deletePortfolioRecord`, `generateMonthlyRent`, `voidPortfolioPayment`, `voidPortfolioCharge`, `endPortfolioLease`).
+- [x] **4.1** Expand `portfolio.test.mjs` and verify `npm test` passes 100%.
+- [x] **4.2** Expand `scripts/postgres-check.mjs` (including Neon migration test + index verification) and verify `npm run test:postgres` passes against a disposable local Postgres 18 DB.
+- [x] **4.3** Add `.github/workflows/ci.yml` and verify `npm run build` succeeds cleanly.
