@@ -1,0 +1,31 @@
+schema: spec-driven
+
+context: |
+  PropertyOS is a Next.js 16.4.6 (App Router, React 19.3.1, plain JS/JSX) + PostgreSQL 18 application
+  for independent landlords and small-to-midsize residential property managers (1-50 units) tracking
+  USD rent (including offline/external payments such as bank transfer, check, cash, card, Zelle/Venmo)
+  and unit maintenance.
+  Authentication supports both local Better Auth (better-auth 1.7.14) and Managed Neon Auth
+  (@neon/auth 0.8.2 via PROPERTYOS_AUTH_PROVIDER=neon).
+  Domain logic lives in pure ESM module portfolio.mjs; validation in lib/records.mjs; PostgreSQL
+  data access in lib/portfolio-db.mjs; Server Actions in app/actions.js; client UI in app/workspace.jsx
+  and app/sign-in/sign-in-form.jsx; styling in app/styles.css; SQL migrations in db/*.sql.
+  Conventions:
+  - Obey AGENTS.md and Next.js 16 docs in node_modules/next/dist/docs/.
+  - Store all monetary values as integer USD cents (bigint, 1..10_000_000_000; optional 0 for $0 maintenance cost).
+  - Keep strict owner_id multi-tenant isolation in every query and mutation.
+  - Apply Ponytail discipline: smallest complete root-cause change, zero unnecessary new npm dependencies,
+    no speculative enterprise bloat (skip RBAC, online ACH rails, and double-entry GL until validated).
+  - Use conventional commit messages and push every milestone checkpoint on upgrade/propertyos-suite.
+
+rules:
+  proposal:
+    - Cite verified evidence from docs/review/market.md, docs/review/market-boundaries.md, and docs/review/in-house.md
+    - Clearly separate in-scope suite reforms from deferred capabilities
+  specs:
+    - Every requirement uses SHALL or MUST with testable WHEN/THEN scenarios using #### Scenario headers
+    - Cover all P0/P1/P2 findings and AC-1..AC-4 / AT-01..AT-10 acceptance criteria
+  design:
+    - Specify exact schema migrations, DTO/action contracts between Backend and Frontend, and visual design tokens
+  tasks:
+    - Organize into clear Backend, Frontend, and Integration groups with explicit verification steps per checkbox
