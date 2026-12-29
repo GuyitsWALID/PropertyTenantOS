@@ -1,12 +1,16 @@
 import { getAuth } from '../../../../lib/auth.mjs';
-import { getManagedAuth, managedAuth } from '../../../../lib/app-auth.js';
+import { getManagedAuthHandler, managedAuth } from '../../../../lib/app-auth.js';
 
 export const runtime = 'nodejs';
 
-export function GET(request, context) {
-  return managedAuth ? getManagedAuth().handler().GET(request, context) : getAuth().handler(request);
+function dispatch(method) {
+  return (request, context) => managedAuth
+    ? getManagedAuthHandler()[method](request, context)
+    : getAuth().handler(request);
 }
 
-export function POST(request, context) {
-  return managedAuth ? getManagedAuth().handler().POST(request, context) : getAuth().handler(request);
-}
+export const GET = dispatch('GET');
+export const POST = dispatch('POST');
+export const PUT = dispatch('PUT');
+export const PATCH = dispatch('PATCH');
+export const DELETE = dispatch('DELETE');
