@@ -147,14 +147,21 @@ export default function SignInForm({ managedAuth }) {
       const result = register
         ? await authClient.signUp.email({ ...credentials, name })
         : await authClient.signIn.email(credentials);
-      if (result.error) {
+      if (result?.error) {
         setError(result.error.message || 'Could not continue. Check your details and try again.');
       } else {
         window.location.assign('/');
         return;
       }
-    } catch {
-      setError('Could not reach PropertyOS. Please try again.');
+    } catch (failure) {
+      const status = failure?.error?.status ?? failure?.status;
+      const apiMessage = failure?.error?.message || (status ? failure?.message : '');
+      setError(
+        apiMessage ||
+          (status
+            ? 'Could not continue. Check your details and try again.'
+            : 'Could not reach PropertyOS. Please try again.'),
+      );
     }
     setBusy(false);
   }
