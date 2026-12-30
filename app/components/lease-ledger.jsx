@@ -293,6 +293,16 @@ export function LeaseLedgerDrawer({
     >
       <div ref={panelRef} className="drawer-panel">
         <div
+          className="drawer-edge-rail no-print"
+          aria-hidden="true"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+        >
+          <span className="drawer-edge-grip" />
+        </div>
+        <div
           className="drawer-grab-zone no-print"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
