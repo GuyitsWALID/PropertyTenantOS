@@ -6,11 +6,14 @@ import {
   CHARGE_KINDS,
   deleteBlockReason,
   formatMoney,
+  missingRentCharges,
+  monthOffset,
   MAINTENANCE_CATEGORIES,
   MAINTENANCE_PRIORITIES,
   MAINTENANCE_STATUSES,
   PAYMENT_METHODS,
   rentRoll,
+  validRentMonth,
 } from '../../portfolio.mjs';
 import { CloseIcon } from './icons.jsx';
 
@@ -287,6 +290,21 @@ export function RecordEditorDialog({
     if (collection === 'maintenance') return centsToInput(record?.cost);
     return '';
   });
+  const [leaseStart, setLeaseStart] = useState(record?.start ?? today);
+  const [leaseEnd, setLeaseEnd] = useState(record?.end ?? '');
+  const [rentDueDay, setRentDueDay] = useState(String(record?.dueDay ?? 1));
+  const previewRent = Math.round(Number(amountText) * 100);
+  const previewDueDay = Number(rentDueDay);
+  const rentPreview = collection === 'leases' && /^\d{4}-\d{2}-\d{2}$/.test(leaseStart) &&
+    validRentMonth(leaseStart.slice(0, 7)) && /^\d{4}-\d{2}-\d{2}$/.test(leaseEnd) && leaseEnd >= leaseStart &&
+    Number.isInteger(previewDueDay) && previewDueDay >= 1 && previewDueDay <= 31 &&
+    previewRent > 0 && previewRent <= 10_000_000_000
+    ? [leaseStart.slice(0, 7), monthOffset(leaseStart, 1)].filter(validRentMonth).flatMap(month =>
+        missingRentCharges({
+          charges: [],
+          leases: [{ id: record?.id, start: leaseStart, end: leaseEnd, rent: previewRent, dueDay: previewDueDay }],
+        }, month))
+    : [];
   const [amountTouched, setAmountTouched] = useState(false);
   const [maintStatus, setMaintStatus] = useState(record?.status ?? 'Open');
 
@@ -565,19 +583,20 @@ export function RecordEditorDialog({
                 </div>
                 <div className="field-row">
                   <div className="field">
-                    <label htmlFor="lease-start">Start date</label>
+                    <label htmlFor="lease-start">Lease start date</label>
                     <input
                       id="lease-start"
                       name="start"
                       type="date"
-                      defaultValue={record?.start ?? today}
+                      value={leaseStart}
+                      onChange={event => setLeaseStart(event.target.value)}
                       disabled={leaseLocks.hasActivePayments}
                       required
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="lease-end">End date</label>
-                    <input id="lease-end" name="end" type="date" defaultValue={record?.end ?? ''} required />
+                    <label htmlFor="lease-end">Lease end date</label>
+                    <input id="lease-end" name="end" type="date" value={leaseEnd} onChange={event => setLeaseEnd(event.target.value)} required />
                   </div>
                 </div>
                 <div className="field-row">
@@ -597,7 +616,7 @@ export function RecordEditorDialog({
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="lease-due-day">Rent due day</label>
+                    <label htmlFor="lease-due-day">Monthly rent due day</label>
                     <input
                       id="lease-due-day"
                       name="dueDay"
@@ -605,11 +624,27 @@ export function RecordEditorDialog({
                       min={1}
                       max={31}
                       step={1}
-                      defaultValue={record?.dueDay ?? 1}
+                      value={rentDueDay}
+                      onChange={event => setRentDueDay(event.target.value)}
+                      aria-describedby="lease-billing-help"
                       required
                     />
                   </div>
                 </div>
+                <p id="lease-billing-help" className="callout info">
+                  The lease start date is when the tenancy begins. The monthly rent due day is the day of the month rent is normally due.
+                  If that day doesn’t exist in a month, rent is due on the last day of the month.
+                  Generated charges stay within the lease dates and use the full monthly rent, including partial months.
+                </p>
+                {rentPreview.length > 0 && (
+                  <div className="callout info">
+                    <strong>Scheduled rent preview</strong>
+                    <ul>{rentPreview.map(charge => (
+                      <li key={charge.month}>{formatMoney(charge.amount)} due {charge.dueDate}</li>
+                    ))}</ul>
+                    {record?.id && <p>Previously issued charges keep their amounts and due dates.</p>}
+                  </div>
+                )}
               </>
             )}
 

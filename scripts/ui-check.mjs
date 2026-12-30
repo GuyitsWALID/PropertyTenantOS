@@ -352,7 +352,7 @@ async function main() {
     const addTenant = async (name, emailAddr, phone) => {
       await page.locator('.page-header').getByRole('button', { name: '+ Add tenant' }).click();
       await page.getByLabel('Full name').fill(name);
-      await page.getByLabel('Email').fill(emailAddr);
+      await page.getByLabel('Email', { exact: true }).fill(emailAddr);
       await page.getByLabel('Phone', { exact: true }).fill(phone || '+1 202 555 0100');
       await page.getByRole('button', { name: 'Save' }).click();
       await page.locator('dialog[open]').waitFor({ state: 'detached' });
@@ -379,11 +379,17 @@ async function main() {
     const addLease = async ({ unitLabel, tenantLabel, start, end, rent, dueDay }) => {
       await page.locator('.page-header').getByRole('button', { name: '+ Add lease' }).click();
       await page.getByLabel('Unit').selectOption({ label: unitLabel });
-      await page.getByLabel('Tenant').selectOption({ label: tenantLabel });
-      await page.getByLabel('Start date').fill(start);
-      await page.getByLabel('End date').fill(end);
+      await page.getByLabel('Primary tenant for rent').selectOption({ label: tenantLabel });
+      await page.getByLabel('Lease start date').fill(start);
+      await page.getByLabel('Lease end date').fill(end);
       await page.getByLabel('Monthly rent (USD)').fill(rent);
-      await page.getByLabel('Rent due day').fill(String(dueDay));
+      await page.getByLabel('Monthly rent due day').fill(String(dueDay));
+      await page.getByText('Scheduled rent preview', { exact: true }).waitFor();
+      if (dueDay === 1) {
+        await page.getByText(`$1,250.75 due ${start}`, { exact: true }).waitFor();
+      }
+      await page.getByLabel('Other lease signers (optional)').fill('Morgan Casey');
+      await page.getByLabel('Other occupants (optional)').fill('Jamie Casey');
       await page.getByRole('button', { name: 'Save' }).click();
       await page.locator('dialog[open]').waitFor({ state: 'detached' });
     };
