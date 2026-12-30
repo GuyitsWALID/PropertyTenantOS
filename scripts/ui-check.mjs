@@ -353,7 +353,7 @@ async function main() {
       await page.locator('.page-header').getByRole('button', { name: '+ Add tenant' }).click();
       await page.getByLabel('Full name').fill(name);
       await page.getByLabel('Email').fill(emailAddr);
-      await page.getByLabel('Phone (optional)').fill(phone);
+      await page.getByLabel('Phone', { exact: true }).fill(phone || '+1 202 555 0100');
       await page.getByRole('button', { name: 'Save' }).click();
       await page.locator('dialog[open]').waitFor({ state: 'detached' });
     };

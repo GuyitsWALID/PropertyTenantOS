@@ -85,8 +85,10 @@ test('accounts isolate data, enforce DAL org/version/ledger integrity, and suppo
 
     const unit = await create(alice, 'units', { name: '1', propertyId: property.id });
     const unit2 = await create(alice, 'units', { name: '2', propertyId: property.id });
-    const tenant = await create(alice, 'tenants', { name: 'Tenant', email: 'tenant@example.com', phone: '' });
-    const tenant2 = await create(alice, 'tenants', { name: 'Tenant Two', email: 'tenant2@example.com', phone: '' });
+    await assert.rejects(create(alice, 'tenants', { name: 'Missing phone', email: 'missing@example.com' }), /phone number/);
+    const tenant = await create(alice, 'tenants', { name: 'Tenant', email: 'tenant@example.com', phone: '+1 202 555 0100', alternateName: 'Alternate', alternateEmail: 'alternate@example.com' });
+    assert.equal((await loadPortfolio(alice)).tenants.find(item => item.id === tenant.id).alternateEmail, 'alternate@example.com');
+    const tenant2 = await create(alice, 'tenants', { name: 'Tenant Two', email: 'tenant2@example.com', phone: '+1 202 555 0100' });
     const lease = await create(alice, 'leases', {
       unitId: unit.id,
       tenantId: tenant.id,
@@ -302,7 +304,7 @@ test('accounts isolate data, enforce DAL org/version/ledger integrity, and suppo
 
     const spareProp = await create(alice, 'properties', { name: 'Spare', address: '99 Empty Ln' });
     const spareUnit = await create(alice, 'units', { name: 'A', propertyId: spareProp.id });
-    const spareTenant = await create(alice, 'tenants', { name: 'Spare Tenant', email: 'spare@example.com', phone: '' });
+    const spareTenant = await create(alice, 'tenants', { name: 'Spare Tenant', email: 'spare@example.com', phone: '+1 202 555 0100' });
     await assert.rejects(deleteRecord(alice, 'properties', spareProp.id, spareProp.version), /units/);
     await deleteRecord(alice, 'units', spareUnit.id, spareUnit.version);
     await deleteRecord(alice, 'properties', spareProp.id, spareProp.version);
@@ -392,8 +394,8 @@ test('scripts/migrate.mjs runs cleanly in Neon Managed Auth mode without BETTER_
     const checkPool = new pg.Pool({ connectionString: neonDbUrl.toString() });
     try {
       const migrations = await checkPool.query('select name from propertyos_migrations order by name');
-      assert.equal(migrations.rows.length, 7);
-      assert.equal(migrations.rows.at(-1).name, '007-suite-upgrade.sql');
+      assert.equal(migrations.rows.length, 8);
+      assert.equal(migrations.rows.at(-1).name, '008-tenant-intake.sql');
       const userTable = await checkPool.query(`select to_regclass('public."user"') as reg`);
       assert.ok(userTable.rows[0].reg);
     } finally {

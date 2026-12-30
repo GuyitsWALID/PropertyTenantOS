@@ -340,7 +340,7 @@ export function RecordEditorDialog({
       const phone = getText('phone');
       if (!name) return setError('Full name is required.');
       if (!email) return setError('Email is required.');
-      payload = { name, email, phone };
+      payload = { name, email, phone, alternateName: getText('alternateName'), alternatePhone: getText('alternatePhone'), alternateEmail: getText('alternateEmail') };
     } else if (collection === 'leases') {
       const unitId = leaseLocks.hasHistory ? record.unitId : getText('unitId');
       const tenantId = leaseLocks.hasHistory ? record.tenantId : getText('tenantId');
@@ -354,7 +354,7 @@ export function RecordEditorDialog({
       if (!end) return setError('End date is required.');
       if (!Number.isSafeInteger(rent) || rent <= 0) return setError('Enter a valid monthly rent.');
       if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 31) return setError('Enter a due day from 1 to 31.');
-      payload = { unitId, tenantId, start, end, rent, dueDay };
+      payload = { unitId, tenantId, start, end, rent, dueDay, coTenants: getText('coTenants'), occupants: getText('occupants') };
     } else if (collection === 'payments') {
       const row = payableRows.find(item => item.charge.id === selectedChargeId);
       if (!row) return setError('Choose an open charge to pay.');
@@ -497,8 +497,21 @@ export function RecordEditorDialog({
                   <input id="tenant-email" name="email" type="email" defaultValue={record?.email ?? ''} maxLength={200} required />
                 </div>
                 <div className="field">
-                  <label htmlFor="tenant-phone">Phone (optional)</label>
-                  <input id="tenant-phone" name="phone" type="tel" defaultValue={record?.phone ?? ''} maxLength={200} />
+                  <label htmlFor="tenant-phone">Phone{record && !record.phone ? " (missing from existing record)" : ""}</label>
+                  <input id="tenant-phone" name="phone" type="tel" defaultValue={record?.phone ?? ''} maxLength={200} required={!record || !!record.phone} />
+                </div>
+                <div className="field">
+                  <label htmlFor="alternate-name">Alternate contact name (optional)</label>
+                  <p>Someone to reach if the tenant is unavailable. Recording their details gives them no authority to act for the tenant.</p>
+                  <input id="alternate-name" name="alternateName" defaultValue={record?.alternateName ?? ''} maxLength={200} />
+                </div>
+                <div className="field">
+                  <label htmlFor="alternate-phone">Alternate contact phone</label>
+                  <input id="alternate-phone" name="alternatePhone" type="tel" defaultValue={record?.alternatePhone ?? ''} maxLength={200} />
+                </div>
+                <div className="field">
+                  <label htmlFor="alternate-email">Alternate contact email</label>
+                  <input id="alternate-email" name="alternateEmail" type="email" defaultValue={record?.alternateEmail ?? ''} maxLength={200} />
                 </div>
               </>
             )}
@@ -528,7 +541,7 @@ export function RecordEditorDialog({
                   </select>
                 </div>
                 <div className="field">
-                  <label htmlFor="lease-tenant">Tenant</label>
+                  <label htmlFor="lease-tenant">Primary tenant for rent</label>
                   <select
                     id="lease-tenant"
                     name="tenantId"
@@ -541,6 +554,14 @@ export function RecordEditorDialog({
                       <option key={tenant.id} value={tenant.id}>{tenant.name}</option>
                     ))}
                   </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="lease-co-tenants">Other lease signers (optional)</label>
+                  <textarea id="lease-co-tenants" name="coTenants" defaultValue={record?.coTenants ?? ''} maxLength={2000} placeholder="One full name per line" />
+                </div>
+                <div className="field">
+                  <label htmlFor="lease-occupants">Other occupants (optional)</label>
+                  <textarea id="lease-occupants" name="occupants" defaultValue={record?.occupants ?? ''} maxLength={2000} placeholder="One full name per line" />
                 </div>
                 <div className="field-row">
                   <div className="field">
