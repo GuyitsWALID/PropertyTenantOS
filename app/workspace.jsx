@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   buildCashReceiptsCsv,
   buildPortfolioBackupJson,
@@ -135,6 +135,150 @@ function Button({ children, onClick, secondary = false, disabled = false, title 
 function Status({ children, tone }) {
   const cls = tone || String(children).toLowerCase().replaceAll(' ', '-');
   return <span className={'status ' + cls}>{children}</span>;
+}
+
+// Interruptible Apple-design spring segmented control with a gliding elevated pill thumb.
+function SegmentedControl({ options, value, onChange, ariaLabel, role = 'group', compact = false }) {
+  const trackRef = useRef(null);
+  const thumbRef = useRef(null);
+  const btnRefs = useRef(new Map());
+  const springRef = useRef({ x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, initialized: false, raf: 0 });
+
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    const thumb = thumbRef.current;
+    if (!track || !thumb) return;
+
+    const prefersReduced =
+      typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    function measureTarget() {
+      const btn = btnRefs.current.get(value);
+      if (!btn) return null;
+      return { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight };
+    }
+
+    function apply(state) {
+      thumb.style.transform = `translate3d(${state.x.toFixed(2)}px, ${state.y.toFixed(2)}px, 0)`;
+      thumb.style.width = `${Math.max(0, state.w).toFixed(2)}px`;
+      thumb.style.height = `${Math.max(0, state.h).toFixed(2)}px`;
+      thumb.style.opacity = state.w > 0 ? '1' : '0';
+    }
+
+    function animateToTarget(instant = false) {
+      const target = measureTarget();
+      if (!target) return;
+      const st = springRef.current;
+      if (st.raf) {
+        cancelAnimationFrame(st.raf);
+        st.raf = 0;
+      }
+      if (instant || !st.initialized || prefersReduced) {
+        st.x = target.x;
+        st.y = target.y;
+        st.w = target.w;
+        st.h = target.h;
+        st.vx = 0;
+        st.vy = 0;
+        st.vw = 0;
+        st.vh = 0;
+        st.initialized = true;
+        apply(st);
+        return;
+      }
+
+      const omega = (2 * Math.PI) / 0.28;
+      const stiffness = omega * omega;
+      const damping = 2 * omega;
+      let last = performance.now();
+
+      function tick(now) {
+        const elapsed = Math.min(0.032, Math.max(0.001, (now - last) / 1000));
+        last = now;
+        const steps = Math.max(1, Math.ceil(elapsed / 0.008));
+        const dt = elapsed / steps;
+        for (let i = 0; i < steps; i++) {
+          st.vx += (-stiffness * (st.x - target.x) - damping * st.vx) * dt;
+          st.x += st.vx * dt;
+          st.vy += (-stiffness * (st.y - target.y) - damping * st.vy) * dt;
+          st.y += st.vy * dt;
+          st.vw += (-stiffness * (st.w - target.w) - damping * st.vw) * dt;
+          st.w += st.vw * dt;
+          st.vh += (-stiffness * (st.h - target.h) - damping * st.vh) * dt;
+          st.h += st.vh * dt;
+        }
+        apply(st);
+        const settled =
+          Math.abs(target.x - st.x) < 0.4 &&
+          Math.abs(target.y - st.y) < 0.4 &&
+          Math.abs(target.w - st.w) < 0.4 &&
+          Math.abs(target.h - st.h) < 0.4 &&
+          Math.abs(st.vx) < 4 &&
+          Math.abs(st.vw) < 4;
+        if (settled) {
+          st.x = target.x;
+          st.y = target.y;
+          st.w = target.w;
+          st.h = target.h;
+          st.vx = st.vy = st.vw = st.vh = 0;
+          st.raf = 0;
+          apply(st);
+          return;
+        }
+        st.raf = requestAnimationFrame(tick);
+      }
+
+      st.raf = requestAnimationFrame(tick);
+    }
+
+    animateToTarget(false);
+
+    const observer = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => animateToTarget(true))
+      : null;
+    observer?.observe(track);
+
+    return () => {
+      observer?.disconnect();
+      if (springRef.current.raf) {
+        cancelAnimationFrame(springRef.current.raf);
+        springRef.current.raf = 0;
+      }
+    };
+  }, [value, options]);
+
+  const isTablist = role === 'tablist';
+
+  return (
+    <div
+      ref={trackRef}
+      className={compact ? 'segmented compact-segmented' : 'segmented'}
+      role={role}
+      aria-label={ariaLabel}
+    >
+      <span ref={thumbRef} className="segmented-thumb" aria-hidden="true" />
+      {options.map(option => {
+        const selected = option.value === value;
+        return (
+          <button
+            key={option.value}
+            ref={el => {
+              if (el) btnRefs.current.set(option.value, el);
+              else btnRefs.current.delete(option.value);
+            }}
+            type="button"
+            role={isTablist ? 'tab' : undefined}
+            aria-selected={isTablist ? selected : undefined}
+            aria-pressed={!isTablist ? selected : undefined}
+            className={selected ? 'active' : undefined}
+            onClick={() => onChange(option.value)}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 function ResponsiveTable({ title, columns, rows, empty, emptyAction }) {
@@ -313,24 +457,15 @@ function Overview({
                   : 'Payments applied to each rent obligation month'}
               </p>
             </div>
-            <div className="segmented" role="group" aria-label="Collections basis">
-              <button
-                type="button"
-                aria-pressed={chartBasis === 'obligation'}
-                className={chartBasis === 'obligation' ? 'active' : undefined}
-                onClick={() => setChartBasis('obligation')}
-              >
-                By rent month
-              </button>
-              <button
-                type="button"
-                aria-pressed={chartBasis === 'cash'}
-                className={chartBasis === 'cash' ? 'active' : undefined}
-                onClick={() => setChartBasis('cash')}
-              >
-                By cash received date
-              </button>
-            </div>
+            <SegmentedControl
+              ariaLabel="Collections basis"
+              value={chartBasis}
+              onChange={setChartBasis}
+              options={[
+                { value: 'obligation', label: 'By rent month' },
+                { value: 'cash', label: 'By cash received date' },
+              ]}
+            />
           </div>
           <div className="chart" role="list" aria-label="Monthly rent collections">
             {chartSeries.map(({ period, total }) => (
@@ -359,25 +494,19 @@ function Overview({
                   : `${queue.length} ${queue.length === 1 ? 'item' : 'items'} prioritized across rent, leases, and repairs`}
               </p>
             </div>
-            <div className="segmented compact-segmented" role="tablist" aria-label="Filter attention queue">
-              {[
-                ['all', `All (${queueCounts.all})`],
-                ['rent', `Rent (${queueCounts.rent})`],
-                ['leases', `Leases (${queueCounts.leases})`],
-                ['maintenance', `Maintenance (${queueCounts.maintenance})`],
-              ].map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={attentionFilter === key}
-                  className={attentionFilter === key ? 'active' : undefined}
-                  onClick={() => setAttentionFilter(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              role="tablist"
+              compact
+              ariaLabel="Filter attention queue"
+              value={attentionFilter}
+              onChange={setAttentionFilter}
+              options={[
+                { value: 'all', label: `All (${queueCounts.all})` },
+                { value: 'rent', label: `Rent (${queueCounts.rent})` },
+                { value: 'leases', label: `Leases (${queueCounts.leases})` },
+                { value: 'maintenance', label: `Maintenance (${queueCounts.maintenance})` },
+              ]}
+            />
           </div>
 
           {visibleQueue.length > 0 ? (
@@ -488,6 +617,8 @@ export default function Workspace({
   // Active modal dialog & Lease Ledger drawer
   const [dialog, setDialog] = useState(null);
   const [ledgerLeaseId, setLedgerLeaseId] = useState(null);
+  const [headerScrolled, setHeaderScrolled] = useState(false);
+  const scrollSentinelRef = useRef(null);
   const dialogSavingRef = useRef(false);
   const monthPinnedRef = useRef(false);
 
@@ -512,6 +643,18 @@ export default function Workspace({
     const staleVersion = tone === 'error' && /another session/i.test(text);
     setNotice({ id: Date.now() + Math.random(), tone, text, staleVersion });
   }
+
+  // Scroll-aware floating translucent header chrome (Apple Design §12).
+  useEffect(() => {
+    const sentinel = scrollSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setHeaderScrolled(!entry.isIntersecting),
+      { threshold: 0 },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, []);
 
   // Auto-dismiss info notices after 5 seconds; error notices remain until dismissed.
   useEffect(() => {
@@ -1570,24 +1713,15 @@ export default function Workspace({
                   : `Payments applied to ${formatMonth(month)} rent · ${formatMoney(displayedPaymentTotal)} active`}
               </p>
             </div>
-            <div className="segmented" role="group" aria-label="Payment history basis">
-              <button
-                type="button"
-                aria-pressed={paymentBasis === 'obligation'}
-                className={paymentBasis === 'obligation' ? 'active' : undefined}
-                onClick={() => updateRentParams(month, rentFilter, 'obligation')}
-              >
-                For selected rent month
-              </button>
-              <button
-                type="button"
-                aria-pressed={paymentBasis === 'cash'}
-                className={paymentBasis === 'cash' ? 'active' : undefined}
-                onClick={() => updateRentParams(month, rentFilter, 'cash')}
-              >
-                Cash received in selected month
-              </button>
-            </div>
+            <SegmentedControl
+              ariaLabel="Payment history basis"
+              value={paymentBasis}
+              onChange={nextBasis => updateRentParams(month, rentFilter, nextBasis)}
+              options={[
+                { value: 'obligation', label: 'For selected rent month' },
+                { value: 'cash', label: 'Cash received in selected month' },
+              ]}
+            />
           </div>
 
           <ResponsiveTable
@@ -1993,7 +2127,8 @@ export default function Workspace({
         </aside>
 
         <main id="main" tabIndex={-1}>
-          <div className="page-header-bar">
+          <div ref={scrollSentinelRef} className="scroll-sentinel" aria-hidden="true" />
+          <div className={headerScrolled ? 'page-header-bar is-scrolled' : 'page-header-bar'}>
             <div className="page-header">
               <div>
                 <h1>{SECTIONS[section].heading}</h1>

@@ -1,10 +1,17 @@
-import { Geist } from 'next/font/google';
+import { Newsreader, Source_Sans_3 } from 'next/font/google';
 import './styles.css';
 
-const geist = Geist({
+const sourceSans = Source_Sans_3({
   subsets: ['latin'],
   display: 'swap',
   variable: '--font-sans',
+});
+
+const newsreader = Newsreader({
+  subsets: ['latin'],
+  display: 'swap',
+  variable: '--font-serif',
+  axes: ['opsz'],
 });
 
 export const metadata = {
@@ -14,7 +21,7 @@ export const metadata = {
 
 export default function Layout({ children }) {
   return (
-    <html lang="en" className={geist.variable}>
+    <html lang="en" className={`${sourceSans.variable} ${newsreader.variable}`}>
       <body>{children}</body>
     </html>
   );

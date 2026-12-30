@@ -91,21 +91,102 @@ function yearChoices(baseYear, state) {
 function ModalDialog({ title, subtitle, saving, onClose, labelledBy, className = '', children }) {
   const dialogRef = useRef(null);
   const bodyRef = useRef(null);
+  const closingRef = useRef(false);
+  const rafRef = useRef(0);
+  const progressRef = useRef(0);
+
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function applyProgress(p) {
+    progressRef.current = p;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.style.setProperty('--modal-progress', p.toFixed(3));
+    if (prefersReducedMotion()) {
+      dialog.style.opacity = String(p);
+      dialog.style.transform = 'none';
+      dialog.style.filter = 'none';
+      return;
+    }
+    const scale = 0.965 + 0.035 * p;
+    const lift = (1 - p) * 8;
+    const blur = Math.max(0, (1 - p) * 3.5);
+    dialog.style.opacity = p.toFixed(3);
+    dialog.style.transform = `translate3d(0, ${lift.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+    dialog.style.filter = blur > 0.08 ? `blur(${blur.toFixed(2)}px)` : 'none';
+  }
+
+  function animateModal(target, { response = 0.24, onComplete } = {}) {
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    }
+    if (prefersReducedMotion()) {
+      applyProgress(target);
+      onComplete?.();
+      return;
+    }
+    // Critically damped spring (dampingRatio = 1.0) for calm, zero-overshoot modal materialization.
+    const omega = (2 * Math.PI) / response;
+    const stiffness = omega * omega;
+    const damping = 2 * omega;
+    let pos = progressRef.current;
+    let vel = 0;
+    let last = performance.now();
+
+    function tick(now) {
+      const elapsed = Math.min(0.032, Math.max(0.001, (now - last) / 1000));
+      last = now;
+      const steps = Math.max(1, Math.ceil(elapsed / 0.008));
+      const dt = elapsed / steps;
+      for (let i = 0; i < steps; i++) {
+        const force = -stiffness * (pos - target) - damping * vel;
+        vel += force * dt;
+        pos += vel * dt;
+      }
+      const clamped = Math.max(0, Math.min(1, pos));
+      applyProgress(clamped);
+      if (Math.abs(target - pos) < 0.008 && Math.abs(vel) < 0.08) {
+        applyProgress(target);
+        rafRef.current = 0;
+        onComplete?.();
+        return;
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    }
+
+    rafRef.current = requestAnimationFrame(tick);
+  }
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+    closingRef.current = false;
     if (!dialog.open) dialog.showModal();
+    applyProgress(prefersReducedMotion() ? 1 : 0);
+    animateModal(1, { response: 0.25 });
+
     const firstControl = bodyRef.current?.querySelector(
       'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)',
     );
     if (firstControl) firstControl.focus();
     else dialog.focus();
+
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    };
   }, []);
 
-  function requestClose() {
-    if (saving) return;
-    dialogRef.current?.close();
+  function requestClose(force = false) {
+    if ((!force && saving) || closingRef.current) return;
+    closingRef.current = true;
+    animateModal(0, {
+      response: 0.15,
+      onComplete: () => {
+        dialogRef.current?.close();
+      },
+    });
   }
 
   return (
@@ -114,10 +195,11 @@ function ModalDialog({ title, subtitle, saving, onClose, labelledBy, className =
       className={className ? `modal-dialog ${className}` : 'modal-dialog'}
       onClose={onClose}
       onCancel={event => {
-        if (saving) event.preventDefault();
+        event.preventDefault();
+        if (!saving) requestClose();
       }}
       onClick={event => {
-        if (event.target === dialogRef.current && !saving) dialogRef.current.close();
+        if (event.target === dialogRef.current && !saving) requestClose();
       }}
       aria-labelledby={labelledBy}
       tabIndex={-1}
@@ -339,7 +421,7 @@ export function RecordEditorDialog({
     onSavingChange?.(true);
     try {
       await onSave(collection, recordToSave);
-      requestClose();
+      requestClose(true);
     } catch (failure) {
       setError(failure.message || 'Could not save this record.');
     } finally {
@@ -804,7 +886,7 @@ export function AddChargeDialog({
         kind,
         description: description.trim(),
       });
-      requestClose();
+      requestClose(true);
     } catch (failure) {
       setError(failure.message || 'Could not add this charge.');
     } finally {
@@ -958,7 +1040,7 @@ export function VoidPaymentDialog({ payment, lease, unitName, tenantName, onVoid
     onSavingChange?.(true);
     try {
       await onVoidPayment(payment.id, clean);
-      requestClose();
+      requestClose(true);
     } catch (failure) {
       setError(failure.message || 'Could not void this payment.');
     } finally {
@@ -1076,7 +1158,7 @@ export function VoidChargeDialog({
     onSavingChange?.(true);
     try {
       await onVoidCharge(charge.id, clean);
-      requestClose();
+      requestClose(true);
     } catch (failure) {
       setError(failure.message || 'Could not void this charge.');
     } finally {
@@ -1233,7 +1315,7 @@ export function EndLeaseDialog({
     onSavingChange?.(true);
     try {
       await onEndLease(lease.id, endDate);
-      requestClose();
+      requestClose(true);
     } catch (failure) {
       setError(failure.message || 'Could not end this lease.');
     } finally {
@@ -1359,7 +1441,7 @@ export function DeleteDialog({ collection, record, label, onDelete, onSavingChan
     onSavingChange?.(true);
     try {
       await onDelete(collection, record.id, record.version);
-      requestClose();
+      requestClose(true);
     } catch (failure) {
       setError(failure.message || 'Could not delete this record.');
     } finally {

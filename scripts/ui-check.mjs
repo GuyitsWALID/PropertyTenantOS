@@ -229,26 +229,29 @@ async function main() {
     await page.getByRole('heading', { name: 'Page not found' }).waitFor();
     await page.getByRole('link', { name: 'Return to PropertyOS' }).waitFor();
 
-    // 2. /sign-in accessibility, Geist font, blank signup name guard (AT-07, AT-10)
-    console.log('[ui-check] Checking /sign-in accessibility, Geist typography, and onboarding...');
+    // 2. /sign-in accessibility, Classic Newsreader + Source Sans 3 typography, blank signup name guard (AT-07, AT-10)
+    console.log('[ui-check] Checking /sign-in accessibility, Newsreader + Source Sans 3 typography, and onboarding...');
     await page.goto(`${baseUrl}/sign-in`, { waitUntil: 'networkidle' });
 
     const fontInfo = await page.evaluate(async () => {
       await document.fonts.ready;
       const bodyStyle = getComputedStyle(document.body);
+      const h1Style = getComputedStyle(document.querySelector('h1'));
       const inputStyle = getComputedStyle(document.querySelector('input[type="email"]'));
       const buttonInsideLabel = document.querySelectorAll('label button').length;
       const loadedFaces = [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family);
       return {
-        fontFamily: bodyStyle.fontFamily,
+        bodyFont: bodyStyle.fontFamily,
+        h1Font: h1Style.fontFamily,
         inputBorderColor: inputStyle.borderColor,
         buttonInsideLabel,
         loadedFaces,
       };
     });
     assert.equal(fontInfo.buttonInsideLabel, 0, 'Zero <button> allowed inside <label>');
-    assert.match(fontInfo.fontFamily, /Geist/i, `Expected Geist font-family, got ${fontInfo.fontFamily}`);
-    assert.doesNotMatch(fontInfo.fontFamily, /Aptos/i, `Aptos must be removed, got ${fontInfo.fontFamily}`);
+    assert.match(fontInfo.bodyFont, /Source Sans 3/i, `Expected Source Sans 3 body font, got ${fontInfo.bodyFont}`);
+    assert.match(fontInfo.h1Font, /Newsreader/i, `Expected Newsreader H1 display font, got ${fontInfo.h1Font}`);
+    assert.doesNotMatch(fontInfo.bodyFont, /Aptos|Geist/i, `Legacy font must be replaced, got ${fontInfo.bodyFont}`);
     assert.equal(externalRequests.length, 0, `Expected zero external font/asset requests, got ${externalRequests.join(', ')}`);
 
     const inputBorderContrast = contrastRatio(parseRgb(fontInfo.inputBorderColor), [255, 255, 255]);
@@ -499,7 +502,17 @@ async function main() {
     const barContrast = contrastRatio(parseRgb(overviewAudit.barBg), [255, 255, 255]);
     assert.ok(barContrast >= 3.0, `Historical chart bar contrast must be >= 3.0, got ${barContrast.toFixed(2)}`);
 
-    // Toggle 6-month chart basis and Needs Attention queue filters
+    // Toggle 6-month chart basis and verify distinct H1 vs H2 font styles + gliding Apple segmented thumb
+    const headingFonts = await page.evaluate(() => ({
+      h1: getComputedStyle(document.querySelector('h1')).fontFamily,
+      h2: getComputedStyle(document.querySelector('h2')).fontFamily,
+      thumbWidth: parseFloat(getComputedStyle(document.querySelector('.segmented-thumb')).width),
+    }));
+    assert.match(headingFonts.h1, /Newsreader/i, `Overview H1 must use Newsreader, got ${headingFonts.h1}`);
+    assert.match(headingFonts.h2, /Source Sans 3/i, `Overview H2 must use Source Sans 3, got ${headingFonts.h2}`);
+    assert.notEqual(headingFonts.h1, headingFonts.h2, 'H1 and H2 must have distinct classic font styles');
+    assert.ok(headingFonts.thumbWidth > 40, `Expected active spring segmented thumb width > 40px, got ${headingFonts.thumbWidth}`);
+
     await page.getByRole('button', { name: 'By cash received date' }).click();
     assert.equal(await page.getByRole('button', { name: 'By cash received date' }).getAttribute('aria-pressed'), 'true');
     await page.getByRole('button', { name: 'By rent month' }).click();
