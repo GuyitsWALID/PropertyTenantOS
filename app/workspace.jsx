@@ -711,6 +711,10 @@ export default function Workspace({
   useEffect(() => {
     function syncFromHash(closeDialogs) {
       const parsed = parseLocationHash(window.location.hash);
+      // Plain #section link clicks bypass the Next.js router, so its canonical URL stays "/" and the
+      // next server action would strip the hash (a refresh then lands on Overview). Next patches
+      // history.replaceState to adopt the URL, so mirror the current hash into router state.
+      if (window.location.hash) window.history.replaceState(null, '', window.location.href);
       setSection(parsed.section);
       if (parsed.month) {
         monthPinnedRef.current = true;
