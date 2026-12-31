@@ -470,8 +470,8 @@ test('unit names are unique within a property, work orders require a unit, and d
 
 test('server validates fields with specific errors and ignores ownership passed by the client', () => {
   const id = 'd338d682-2e3a-493c-847d-282d55e9820a';
-  assert.deepEqual(parseRecord('properties', { id, name: ' Example ', address: 'Address', ownerId: 'other' }),
-    { id, name: 'Example', address: 'Address' });
+  assert.deepEqual(parseRecord('properties', { id, name: ' Example ', address: 'Address', propertyType: 'Villa', ownerId: 'other' }),
+    { id, name: 'Example', address: 'Address', propertyType: 'Villa', description: '', yearBuilt: null, amenities: [] });
   assert.throws(() => parseRecord('__proto__', { id }), /valid record type/);
   assert.throws(() => parseRecord('tenants', { id, name: 'Jane', email: 'not-an-email', phone: '' }), /valid email/);
   assert.throws(() => parseRecord('leases', { id, unitId: id, tenantId: id, start: '2026-02-30', end: '2028-01-01', rent: 100, dueDay: 1 }),

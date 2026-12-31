@@ -27,6 +27,7 @@ const nextConfig = {
     root: path.dirname(fileURLToPath(import.meta.url)),
   },
   experimental: {
+    serverActions: { bodySizeLimit: '3mb' },
     agentUpgrade: 'security',
   },
   async headers() {

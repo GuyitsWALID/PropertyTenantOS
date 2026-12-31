@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import sharp from 'sharp';
+import { loadPhoto } from '../lib/property-photos.mjs';
 import { database, getAuth } from '../lib/auth.mjs';
 import {
   createOrganization,
@@ -53,7 +55,7 @@ test('accounts isolate data, enforce DAL org/version/ledger integrity, and suppo
     // AT-10: DAL enforces organization membership before portfolio writes.
     assert.equal(await loadOrganization(alice), null);
     await assert.rejects(
-      create(alice, 'properties', { name: 'Blocked', address: 'No org yet' }),
+      create(alice, 'properties', { propertyType: 'Apartment complex', name: 'Blocked', address: 'No org yet' }),
       /Create your organization/,
     );
     await assert.rejects(generateRentCharges(alice, '2026-01'), /Create your organization/);
@@ -64,7 +66,7 @@ test('accounts isolate data, enforce DAL org/version/ledger integrity, and suppo
     await createOrganization(managedOwner, '  Managed rentals  ');
     assert.equal(await loadOrganization(managedOwner), 'Managed rentals');
     assert.deepEqual(await loadPortfolio(managedOwner), emptyPortfolio());
-    const managedProperty = await create(managedOwner, 'properties', { name: 'Managed property', address: 'Test address' });
+    const managedProperty = await create(managedOwner, 'properties', { propertyType: 'Apartment complex', name: 'Managed property', address: 'Test address' });
     assert.equal(managedProperty.version, 1);
     assert.deepEqual((await loadPortfolio(managedOwner)).properties, [managedProperty]);
     assert.deepEqual(await loadPortfolio(alice), emptyPortfolio());
@@ -78,13 +80,46 @@ test('accounts isolate data, enforce DAL org/version/ledger integrity, and suppo
     assert.equal(await loadOrganization(bob), null);
     await createOrganization(bob, 'Bob rentals');
 
-    const property = await create(alice, 'properties', { name: 'Property', address: 'Test address' });
+    const image = await sharp({ create: { width: 12, height: 8, channels: 3, background: 'blue' } }).jpeg().toBuffer();
+    const complex = await create(managedOwner, 'properties', {
+      name: 'Two floors', propertyType: 'Apartment complex', address: '123 Lake Rd',
+      description: 'Near the waterfront', amenities: ['Parking', 'Gym'], yearBuilt: 2019,
+      unitGroups: [
+        { name: 'A01', count: 2, unitType: 'Studio', area: 41.75, areaUnit: 'm²', floor: '1' },
+        { name: 'PH', count: 1, unitType: 'Penthouse', bedrooms: 3, bathrooms: 2.5 },
+      ],
+      photos: [new Blob([image]), new Blob([image])],
+    });
+    assert.deepEqual(complex.amenities, ['Parking', 'Gym']);
+    const saved = await loadPortfolio(managedOwner);
+    assert.deepEqual(saved.units.map(u => u.name).sort(), ['A01', 'A02', 'PH']);
+    assert.equal(saved.units.find(u => u.name === 'A01').area, 41.75);
+    assert.equal(saved.units.find(u => u.name === 'PH').bathrooms, 2.5);
+    const [cover, second] = complex.photoIds;
+    assert.equal((await sharp(await loadPhoto(managedOwner, cover)).metadata()).format, 'webp');
+    assert.equal(await loadPhoto(bob, cover), null);
+    await assert.rejects(persistRecord(managedOwner, 'properties', {
+      ...complex, name: 'Rollback', unitGroups: [{ unitType: 'Office', name: 'a02', count: 2 }],
+    }), /already in use/);
+    await assert.rejects(persistRecord(managedOwner, 'properties', {
+      ...managedProperty, photos: [cover], unitGroups: [{ unitType: 'Office', name: 'B1', count: 2 }],
+    }), /photos have changed/);
+    assert.deepEqual(await loadPortfolio(managedOwner), saved);
+    const reordered = await persistRecord(managedOwner, 'properties', { ...complex, photos: [second, cover] });
+    const edited = reordered.properties.find(p => p.id === complex.id);
+    assert.deepEqual(edited.photoIds, [second, cover]);
+    await assert.rejects(persistRecord(managedOwner, 'properties', { ...complex, photos: [] }), /another session/);
+    await persistRecord(managedOwner, 'properties', { ...edited, photos: [second] });
+    assert.equal(await loadPhoto(managedOwner, cover), null);
+    assert.ok(await loadPhoto(managedOwner, second));
+
+    const property = await create(alice, 'properties', { propertyType: 'Apartment complex', name: 'Property', address: 'Test address' });
     assert.deepEqual((await loadPortfolio(alice)).properties, [property]);
     assert.deepEqual(await loadPortfolio(bob), emptyPortfolio());
-    await assert.rejects(create(bob, 'units', { name: '1', propertyId: property.id }), /Choose a property/);
+    await assert.rejects(create(bob, 'units', { unitType: 'Apartment', name: '1', propertyId: property.id }), /Choose a property/);
 
-    const unit = await create(alice, 'units', { name: '1', propertyId: property.id });
-    const unit2 = await create(alice, 'units', { name: '2', propertyId: property.id });
+    const unit = await create(alice, 'units', { unitType: 'Apartment', name: '1', propertyId: property.id });
+    const unit2 = await create(alice, 'units', { unitType: 'Apartment', name: '2', propertyId: property.id });
     await assert.rejects(create(alice, 'tenants', { name: 'Missing phone', email: 'missing@example.com' }), /phone number/);
     const tenant = await create(alice, 'tenants', { name: 'Tenant', email: 'tenant@example.com', phone: '+1 202 555 0100', alternateName: 'Alternate', alternateEmail: 'alternate@example.com' });
     assert.equal((await loadPortfolio(alice)).tenants.find(item => item.id === tenant.id).alternateEmail, 'alternate@example.com');
@@ -302,8 +337,8 @@ test('accounts isolate data, enforce DAL org/version/ledger integrity, and suppo
     await deleteRecord(alice, 'maintenance', reopenedTicket.id, reopenedTicket.version);
     assert.equal((await loadPortfolio(alice)).maintenance.length, 0);
 
-    const spareProp = await create(alice, 'properties', { name: 'Spare', address: '99 Empty Ln' });
-    const spareUnit = await create(alice, 'units', { name: 'A', propertyId: spareProp.id });
+    const spareProp = await create(alice, 'properties', { propertyType: 'Apartment complex', name: 'Spare', address: '99 Empty Ln' });
+    const spareUnit = await create(alice, 'units', { unitType: 'Apartment', name: 'A', propertyId: spareProp.id });
     const spareTenant = await create(alice, 'tenants', { name: 'Spare Tenant', email: 'spare@example.com', phone: '+1 202 555 0100' });
     await assert.rejects(deleteRecord(alice, 'properties', spareProp.id, spareProp.version), /units/);
     await deleteRecord(alice, 'units', spareUnit.id, spareUnit.version);
@@ -394,8 +429,8 @@ test('scripts/migrate.mjs runs cleanly in Neon Managed Auth mode without BETTER_
     const checkPool = new pg.Pool({ connectionString: neonDbUrl.toString() });
     try {
       const migrations = await checkPool.query('select name from propertyos_migrations order by name');
-      assert.equal(migrations.rows.length, 8);
-      assert.equal(migrations.rows.at(-1).name, '008-tenant-intake.sql');
+      assert.equal(migrations.rows.length, 9);
+      assert.equal(migrations.rows.at(-1).name, '009-property-profiles.sql');
       const userTable = await checkPool.query(`select to_regclass('public."user"') as reg`);
       assert.ok(userTable.rows[0].reg);
     } finally {
