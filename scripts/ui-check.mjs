@@ -139,6 +139,7 @@ async function main() {
   let serverProc = null;
   let browser = null;
   let pool = null;
+  let diagnostics = null;
 
   try {
     console.log(`[ui-check] Initializing disposable PostgreSQL 18 cluster in ${pgDir} on port ${pgPort}...`);
@@ -214,6 +215,7 @@ async function main() {
       }
     });
     page.on('pageerror', err => pageErrors.push(err.message));
+    diagnostics = { page, consoleErrors, pageErrors, serverErr: () => serverErr };
     page.on('request', req => {
       const url = req.url();
       if (url.startsWith('http') && !url.startsWith(baseUrl)) {
@@ -313,7 +315,7 @@ async function main() {
       await page.getByLabel('Property name').fill(name);
       const dialog = page.locator('dialog[open]');
       await dialog.getByLabel('Address').fill(address);
-      await dialog.getByLabel('Property type', { exact: true }).selectOption(type);
+      await dialog.getByRole('combobox', { name: /^Property type/ }).selectOption(type);
       if (setup === 'mixed') {
         await dialog.getByLabel('Description').fill('Courtyard building');
         await dialog.getByLabel('Year built').fill('2010');
@@ -358,6 +360,7 @@ async function main() {
     await addProperty('Cedar Lofts', '200 Cedar Ave', 'Apartment complex', 'mixed');
     await addProperty('Oak Terrace', '300 Oak Rd', 'Penthouse', 'single');
     await addProperty('Maple Court', '400 Maple Way');
+    assert.match(page.url(), /#properties$/, 'Saving must keep the #properties hash so a refresh stays on Properties');
     await page.reload({ waitUntil: 'networkidle' });
     const search = page.getByLabel('Search properties or units');
     await search.fill('Elevator');
@@ -769,7 +772,7 @@ async function main() {
     console.log('[ui-check] Testing AT-08 at 375x812 mobile viewport...');
     await page.setViewportSize({ width: 375, height: 812 });
     await page.locator('nav').getByRole('link', { name: 'Properties' }).click();
-    await page.getByRole('button', { name: 'Edit Cedar Lofts' }).click();
+    await page.getByRole('button', { name: 'Edit Cedar Lofts', exact: true }).click();
     const edit = page.locator('dialog[open]');
     assert.equal(await edit.getByLabel('Description').inputValue(), 'Courtyard building');
     await edit.getByRole('button', { name: 'Continue to units' }).click();
@@ -879,6 +882,19 @@ async function main() {
     assert.equal(serverErr.trim(), '', `Unexpected server stderr:\n${serverErr}`);
 
     console.log('[ui-check] ALL DESKTOP, MOBILE, A11Y, TIMEZONE, AND EXPORT ASSERTIONS PASSED!');
+  } catch (error) {
+    if (diagnostics) {
+      const shot = path.join(os.tmpdir(), `propertyos-ui-check-failure-${Date.now()}.png`);
+      await diagnostics.page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+      const text = await diagnostics.page.evaluate(() => document.body.innerText).catch(() => '');
+      console.error(`[ui-check] Failure screenshot: ${shot}`);
+      console.error(`[ui-check] URL: ${diagnostics.page.url()}`);
+      console.error(`[ui-check] Visible text:\n${text.slice(0, 1500)}`);
+      console.error(`[ui-check] Console errors: ${JSON.stringify(diagnostics.consoleErrors)}`);
+      console.error(`[ui-check] Page errors: ${JSON.stringify(diagnostics.pageErrors)}`);
+      console.error(`[ui-check] Server stderr:\n${diagnostics.serverErr().slice(-2000)}`);
+    }
+    throw error;
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (pool) await pool.end().catch(() => {});
@@ -893,7 +909,11 @@ async function main() {
         // Ignore stop errors during teardown.
       }
     }
-    fs.rmSync(pgDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(pgDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    } catch (error) {
+      console.warn(`[ui-check] Could not remove ${pgDir}: ${error.code}`);
+    }
   }
 }
 
