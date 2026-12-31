@@ -54,6 +54,9 @@ import {
   NavIcon,
   SearchIcon,
 } from './components/icons.jsx';
+import { PropertyEditor } from './components/property-editor.jsx';
+import { PropertyGallery, backupPhotos } from './components/property-photos.jsx';
+import { describeUnit } from '../lib/property-details.mjs';
 import { LeaseLedgerDrawer } from './components/lease-ledger.jsx';
 
 const SECTIONS = {
@@ -624,6 +627,7 @@ export default function Workspace({
 
   // Structured toast notice: { id, tone: 'info' | 'error', text, staleVersion?: boolean }
   const [notice, setNotice] = useState(null);
+  const [backingUp, setBackingUp] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
   // Screen search & filter states
@@ -970,10 +974,18 @@ export default function Workspace({
     showNotice(`Exported Cash Receipts CSV for ${formatMonth(month)}.`, 'info');
   }
 
-  function exportPortfolioJson() {
-    const json = buildPortfolioBackupJson(state, organizationName);
-    downloadFile(`propertyos-backup-${today}.json`, json, 'application/json;charset=utf-8');
-    showNotice('Downloaded full portfolio JSON backup.', 'info');
+  async function exportPortfolioJson() {
+    setBackingUp(true);
+    try {
+      const photos = await backupPhotos(state.properties);
+      const json = buildPortfolioBackupJson({ ...state, photos }, organizationName);
+      downloadFile(`propertyos-backup-${today}.json`, json, 'application/json;charset=utf-8');
+      showNotice('Downloaded full portfolio JSON backup.', 'info');
+    } catch {
+      showNotice('Could not include all photos. Refresh and retry the backup.', 'error');
+    } finally {
+      setBackingUp(false);
+    }
   }
 
   const editButton = (collection, item, label) => (
@@ -1020,7 +1032,7 @@ export default function Workspace({
       <section className="workspace-start" aria-labelledby="start-title">
         <div>
           <h2 id="start-title">Add your first property</h2>
-          <p>Start with a property and its address. You can add units, tenants, and leases in sequence from there.</p>
+          <p>Set up a home or building, add its units and photos, then connect tenants and leases.</p>
           <Button onClick={() => openRecordEditor('properties')}>Add property</Button>
         </div>
         <ol>
@@ -1032,16 +1044,11 @@ export default function Workspace({
     );
   } else if (section === 'properties') {
     const q = propertyQuery.trim().toLowerCase();
-    const filteredProperties = q
-      ? state.properties.filter(property => {
-          const units = unitsByPropertyId.get(property.id) ?? [];
-          return (
-            property.name.toLowerCase().includes(q) ||
-            property.address.toLowerCase().includes(q) ||
-            units.some(unit => unit.name.toLowerCase().includes(q))
-          );
-        })
-      : state.properties;
+    const matchesProperty = property => [property.name, property.address, property.propertyType,
+      property.description, ...property.amenities].some(text => text?.toLowerCase().includes(q));
+    const matchesUnit = unit => [unit.name, describeUnit(unit)].some(text => text.toLowerCase().includes(q));
+    const filteredProperties = state.properties.filter(property =>
+      matchesProperty(property) || unitsByPropertyId.get(property.id)?.some(matchesUnit));
 
     action = (
       <>
@@ -1065,7 +1072,7 @@ export default function Workspace({
             <input
               type="search"
               aria-label="Search properties or units"
-              placeholder="Search properties, addresses, or units…"
+              placeholder="Search properties, amenities or units…"
               value={propertyQuery}
               onChange={event => setPropertyQuery(event.target.value)}
             />
@@ -1079,20 +1086,20 @@ export default function Workspace({
 
         {filteredProperties.length > 0 ? (
           filteredProperties.map(property => {
-            const units = (unitsByPropertyId.get(property.id) ?? []).filter(
-              unit =>
-                !q ||
-                property.name.toLowerCase().includes(q) ||
-                property.address.toLowerCase().includes(q) ||
-                unit.name.toLowerCase().includes(q),
-            );
+            const allUnits = unitsByPropertyId.get(property.id) ?? [];
+            const units = matchesProperty(property) ? allUnits : allUnits.filter(matchesUnit);
             const propCanDelete = deleteBlockReason(state, 'properties', property.id) === null;
             return (
               <section className="panel" key={property.id}>
                 <div className="panel-heading wrap-heading">
-                  <div>
-                    <h2>{property.name}</h2>
-                    <p>{property.address}</p>
+                  <div className="property-identity">
+                    <PropertyGallery property={property} />
+                    <div>
+                      <h2>{property.name}</h2>
+                      <p>{property.address}</p>
+                      <p className="property-meta">{[property.propertyType, property.yearBuilt && `Built ${property.yearBuilt}`,
+                        `${allUnits.length} ${allUnits.length === 1 ? 'unit' : 'units'}`].filter(Boolean).join(' · ')}</p>
+                    </div>
                   </div>
                   <div className="actions">
                     <button
@@ -1115,6 +1122,12 @@ export default function Workspace({
                     )}
                   </div>
                 </div>
+                {(property.description || property.amenities.length > 0) && (
+                  <div className="property-notes">
+                    {property.description && <p>{property.description}</p>}
+                    {property.amenities.length > 0 && <p>{property.amenities.join(' · ')}</p>}
+                  </div>
+                )}
                 <ResponsiveTable
                   title={`Units at ${property.name}`}
                   columns={[
@@ -1135,7 +1148,7 @@ export default function Workspace({
                     return {
                       id: unit.id,
                       cells: [
-                        unit.name,
+                        <div className="unit-caption">{unit.name}<small>{describeUnit(unit)}</small></div>,
                         <Status key="occ">{lease ? 'Occupied' : 'Vacant'}</Status>,
                         lease ? tenantName(lease.tenantId) : '—',
                         <span className="actions" key="act">
@@ -1605,8 +1618,8 @@ export default function Workspace({
               <button type="button" className="button secondary compact" onClick={exportCashReceiptsCsv}>
                 <DownloadIcon /> Cash Receipts CSV
               </button>
-              <button type="button" className="button secondary compact" onClick={exportPortfolioJson}>
-                <DownloadIcon /> Portfolio JSON Backup
+              <button type="button" className="button secondary compact" onClick={exportPortfolioJson} disabled={backingUp}>
+                <DownloadIcon /> {backingUp ? 'Preparing backup…' : 'Portfolio JSON Backup'}
               </button>
             </div>
           </div>
@@ -2165,7 +2178,17 @@ export default function Workspace({
         />
       )}
 
-      {dialog?.type === 'record' && (
+      {dialog?.type === 'record' && dialog.collection === 'properties' && (
+        <PropertyEditor
+          record={dialog.record}
+          units={unitsByPropertyId.get(dialog.record?.id) ?? []}
+          onSave={handleSave}
+          onSavingChange={value => { dialogSavingRef.current = value; }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.type === 'record' && dialog.collection !== 'properties' && (
         <RecordEditorDialog
           key={`${dialog.collection}:${dialog.record?.id ?? 'new'}:${dialog.month ?? ''}:${dialog.record?.chargeId ?? ''}`}
           editor={dialog}

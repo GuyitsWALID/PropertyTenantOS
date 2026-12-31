@@ -1,5 +1,6 @@
 import { Newsreader, Source_Sans_3 } from 'next/font/google';
 import './styles.css';
+import './property.css';
 
 const sourceSans = Source_Sans_3({
   subsets: ['latin'],

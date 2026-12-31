@@ -15,6 +15,7 @@ import {
   rentRoll,
   validRentMonth,
 } from '../../portfolio.mjs';
+import { UnitFields, unitDetails } from './unit-fields.jsx';
 import { CloseIcon } from './icons.jsx';
 
 const MONTH_OPTIONS = [
@@ -91,7 +92,7 @@ function yearChoices(baseYear, state) {
   return [...years].filter(y => Number.isInteger(y) && y >= 2000 && y <= 2100).sort((a, b) => a - b);
 }
 
-function ModalDialog({ title, subtitle, saving, onClose, labelledBy, className = '', children }) {
+export function ModalDialog({ title, subtitle, saving, onClose, labelledBy, className = '', children }) {
   const dialogRef = useRef(null);
   const bodyRef = useRef(null);
   const closingRef = useRef(false);
@@ -230,7 +231,6 @@ function ModalDialog({ title, subtitle, saving, onClose, labelledBy, className =
 }
 
 const editorTitles = {
-  properties: ['property', 'Add property'],
   units: ['unit', 'Add unit'],
   tenants: ['tenant', 'Add tenant'],
   leases: ['lease', 'Add lease'],
@@ -250,6 +250,7 @@ export function RecordEditorDialog({
   onClose,
 }) {
   const { collection, record } = editor;
+  const [unit, setUnit] = useState(record ?? {});
   const frozenMonth = editor.month ?? record?.month ?? today.slice(0, 7);
   const submissionId = useRef(record?.id ?? null);
   const [error, setError] = useState('');
@@ -322,7 +323,7 @@ export function RecordEditorDialog({
   const canDelete = Boolean(
     record?.id &&
       onDeleteRequest &&
-      ['properties', 'units', 'tenants', 'maintenance'].includes(collection) &&
+      ['units', 'tenants', 'maintenance'].includes(collection) &&
       deleteBlockReason(state, collection, record.id) === null,
   );
 
@@ -340,18 +341,12 @@ export function RecordEditorDialog({
     const getText = key => String(form.get(key) ?? '').trim();
 
     let payload;
-    if (collection === 'properties') {
-      const name = getText('name');
-      const address = getText('address');
-      if (!name) return setError('Property name is required.');
-      if (!address) return setError('Address is required.');
-      payload = { name, address };
-    } else if (collection === 'units') {
+    if (collection === 'units') {
       const propertyId = getText('propertyId');
       const name = getText('name');
       if (!propertyId) return setError('Choose a property.');
       if (!name) return setError('Unit name or number is required.');
-      payload = { propertyId, name };
+      payload = { propertyId, name, ...unitDetails(unit) };
     } else if (collection === 'tenants') {
       const name = getText('name');
       const email = getText('email');
@@ -466,19 +461,6 @@ export function RecordEditorDialog({
       {({ requestClose }) => (
         <form onSubmit={event => submit(event, requestClose)}>
           <div className="fields">
-            {collection === 'properties' && (
-              <>
-                <div className="field">
-                  <label htmlFor="prop-name">Property name</label>
-                  <input id="prop-name" name="name" defaultValue={record?.name ?? ''} maxLength={200} required />
-                </div>
-                <div className="field">
-                  <label htmlFor="prop-address">Address</label>
-                  <input id="prop-address" name="address" defaultValue={record?.address ?? ''} maxLength={200} required />
-                </div>
-              </>
-            )}
-
             {collection === 'units' && (
               <>
                 <div className="field">
@@ -501,6 +483,8 @@ export function RecordEditorDialog({
                   <label htmlFor="unit-name">Unit name or number</label>
                   <input id="unit-name" name="name" defaultValue={record?.name ?? ''} maxLength={200} required />
                 </div>
+                <UnitFields value={unit} update={patch => setUnit({ ...unit, ...patch })} />
+                <p className="field-hint">Floor, room counts and area are optional.</p>
               </>
             )}
 

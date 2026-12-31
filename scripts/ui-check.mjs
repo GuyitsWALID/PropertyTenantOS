@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pg from 'pg';
+import sharp from 'sharp';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -158,7 +159,7 @@ async function main() {
       PORT: String(appPort),
       HOSTNAME: '127.0.0.1',
     };
-    delete appEnv.PROPERTYOS_AUTH_PROVIDER;
+    appEnv.PROPERTYOS_AUTH_PROVIDER = 'local';
 
     console.log('[ui-check] Running database migrations...');
     execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'migrate.mjs')], {
@@ -294,7 +295,7 @@ async function main() {
     await page.locator('nav').getByRole('link', { name: 'Properties' }).click();
     assert.equal(await page.locator('.page-header').getByRole('button', { name: '+ Add unit' }).isDisabled(), true);
 
-    const addProperty = async (name, address) => {
+    const addProperty = async (name, address, type = 'Apartment complex', setup = 'later') => {
       await page.locator('.page-header').getByRole('button', { name: '+ Add property' }).click();
       // AT-07: check <dialog> has zero banner/contentinfo roles and focuses first interactive control
       const dialogA11y = await page.evaluate(() => {
@@ -310,15 +311,68 @@ async function main() {
       assert.equal(dialogA11y.activeName, 'name');
 
       await page.getByLabel('Property name').fill(name);
-      await page.getByLabel('Address').fill(address);
-      await page.getByRole('button', { name: 'Save' }).click();
-      await page.locator('dialog[open]').waitFor({ state: 'detached' });
+      const dialog = page.locator('dialog[open]');
+      await dialog.getByLabel('Address').fill(address);
+      await dialog.getByLabel('Property type', { exact: true }).selectOption(type);
+      if (setup === 'mixed') {
+        await dialog.getByLabel('Description').fill('Courtyard building');
+        await dialog.getByLabel('Year built').fill('2010');
+        await dialog.getByLabel('Elevator').check();
+      }
+      await dialog.getByRole('button', { name: 'Continue to units' }).click();
+      if (setup === 'later') {
+        await dialog.getByRole('button', { name: 'Add units later' }).click();
+      } else if (setup === 'mixed') {
+        await dialog.getByLabel('Number of units').fill('2');
+        await dialog.getByLabel('First unit name or number').fill('A01');
+        await dialog.getByLabel('Unit type').selectOption('Studio');
+        await dialog.getByLabel('Floor area').fill('45');
+        await dialog.getByLabel('Area unit').selectOption('m²');
+        await dialog.getByRole('button', { name: '+ Add another layout' }).click();
+        const top = dialog.getByRole('group', { name: 'Layout 2' });
+        await top.getByLabel('Unit type').selectOption('Penthouse');
+        await top.getByLabel('Bathrooms').fill('2.5');
+        await top.getByLabel('Unit name or number').fill('A02');
+        await dialog.getByRole('button', { name: 'Review' }).click();
+        assert.match(await dialog.getByRole('alert').innerText(), /already exists/);
+        await top.getByLabel('Unit name or number').fill('PH');
+      } else {
+        assert.equal(await dialog.getByLabel('Unit type').inputValue(), 'Penthouse');
+        assert.equal(await dialog.getByLabel('Unit name or number').inputValue(), 'Entire home');
+      }
+      await dialog.getByRole('button', { name: 'Review' }).click();
+      if (setup === 'mixed') {
+        await dialog.getByText('Apartment complex · 3 units').waitFor();
+        const photos = await Promise.all(['red', 'blue'].map(async background => ({
+          name: background + '.png', mimeType: 'image/png',
+          buffer: await sharp({ create: { width: 80, height: 60, channels: 3, background } }).png().toBuffer(),
+        })));
+        await dialog.locator('input[type=file]').setInputFiles(photos);
+        await dialog.getByRole('button', { name: 'Make photo 2 the cover' }).click();
+      }
+      await dialog.getByRole('button', { name: 'Save property' }).click();
+      await dialog.waitFor({ state: 'detached' });
     };
 
     await addProperty('Harbor House', '100 Bay St');
-    await addProperty('Cedar Lofts', '200 Cedar Ave');
-    await addProperty('Oak Terrace', '300 Oak Rd');
+    await addProperty('Cedar Lofts', '200 Cedar Ave', 'Apartment complex', 'mixed');
+    await addProperty('Oak Terrace', '300 Oak Rd', 'Penthouse', 'single');
     await addProperty('Maple Court', '400 Maple Way');
+    await page.reload({ waitUntil: 'networkidle' });
+    const search = page.getByLabel('Search properties or units');
+    await search.fill('Elevator');
+    const cedar = page.locator('section.panel', { hasText: 'Cedar Lofts' });
+    assert.match(await cedar.innerText(), /Built 2010 · 3 units/);
+    assert.match(await cedar.innerText(), /Courtyard building/);
+    assert.equal(await cedar.getByText(/Studio · 45 m²/).count(), 2);
+    await cedar.getByText('Penthouse · 2.5 bath').waitFor();
+    await page.locator('.property-cover img').evaluate(img => img.decode());
+    await page.getByRole('button', { name: 'View photos of Cedar Lofts' }).click();
+    const viewer = page.getByRole('dialog', { name: 'Photos of Cedar Lofts' });
+    await viewer.getByRole('button', { name: 'Next' }).click();
+    await viewer.getByText('2 of 2').waitFor();
+    await viewer.getByRole('button', { name: 'Close photos' }).click();
+    await search.clear();
 
     // Verify F-30: 4th property card in Overview .property-grid has no stray left border
     await page.locator('nav').getByRole('link', { name: 'Overview' }).click();
@@ -341,6 +395,7 @@ async function main() {
       const harborPanel = page.locator('section.panel', { hasText: 'Harbor House' });
       await harborPanel.getByRole('button', { name: '+ Add unit' }).first().click();
       await page.getByLabel('Unit name or number').fill(unitName);
+      await page.getByLabel('Unit type').selectOption('Apartment');
       await page.getByRole('button', { name: 'Save' }).click();
       await page.locator('dialog[open]').waitFor({ state: 'detached' });
     };
@@ -634,6 +689,10 @@ async function main() {
     const backupJson = JSON.parse(await readDownloadText(backupJsonDl));
     assert.equal(backupJson.schemaVersion, 2);
     assert.equal(backupJson.organizationName, 'Harbor Residential');
+    const [cover, second] = backupJson.portfolio.properties.find(p => p.name === 'Cedar Lofts').photoIds;
+    assert.match(backupJson.portfolio.photos[second], /^data:image\/webp;base64,/);
+    const pixel = await sharp(Buffer.from(backupJson.portfolio.photos[cover].split(',')[1], 'base64')).raw().toBuffer();
+    assert.ok(pixel[2] > pixel[0], 'Selected blue cover should be first in the saved gallery');
 
     // Open Lease Ledger drawer for Lease 1
     await page.getByRole('button', { name: /Open lease ledger for =SUM\(A1:A2\) Casey/ }).first().click();
@@ -678,6 +737,7 @@ async function main() {
     await page.locator('nav').getByRole('link', { name: 'Properties' }).click();
     await page.locator('section.panel', { hasText: 'Harbor House' }).getByRole('button', { name: '+ Add unit' }).first().click();
     await page.getByLabel('Unit name or number').fill('101');
+    await page.getByLabel('Unit type').selectOption('Apartment');
     await page.getByRole('button', { name: 'Save' }).click();
     const dupAlert = await page.locator('dialog[open]').getByRole('alert').textContent();
     assert.match(dupAlert, /already has a unit/i);
@@ -708,6 +768,20 @@ async function main() {
     // 9. AT-08 Mobile 375x812 geometry, zero overlap, zero clipping, >=44px touch targets
     console.log('[ui-check] Testing AT-08 at 375x812 mobile viewport...');
     await page.setViewportSize({ width: 375, height: 812 });
+    await page.locator('nav').getByRole('link', { name: 'Properties' }).click();
+    await page.getByRole('button', { name: 'Edit Cedar Lofts' }).click();
+    const edit = page.locator('dialog[open]');
+    assert.equal(await edit.getByLabel('Description').inputValue(), 'Courtyard building');
+    await edit.getByRole('button', { name: 'Continue to units' }).click();
+    await edit.getByRole('button', { name: '+ Add units' }).click();
+    assert.ok(await edit.evaluate(el => el.querySelector('.dialog-body').scrollWidth <= el.clientWidth + 1));
+    await edit.getByRole('button', { name: 'Remove layout 1' }).click();
+    await edit.getByRole('button', { name: 'Review' }).click();
+    await edit.getByRole('button', { name: 'Remove photo 2' }).click();
+    await edit.getByRole('button', { name: 'Save changes' }).click();
+    await edit.waitFor({ state: 'detached' });
+    assert.equal(await cedar.getByText('2 photos').count(), 0);
+    assert.match(await cedar.innerText(), /3 units/);
 
     for (const navLabel of ['Overview', 'Properties', 'Tenants', 'Leases', 'Rent', 'Maintenance']) {
       await page.locator('nav').getByRole('link', { name: navLabel }).click();
